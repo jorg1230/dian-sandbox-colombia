@@ -15,6 +15,7 @@ from lxml import etree
 from . import TAG
 from . import habilitacion as hab
 from . import ubl
+from .official import files
 from .processor import Processor
 
 WCF_NS = "http://wcf.dian.colombia"
@@ -187,7 +188,8 @@ class DianService:
         if not content:
             raise ValueError("falta contentFile")
         docs = unzip_documents(content)
-        errors = self._test_set_errors(docs, test_set)
+        errors = [_line({"code": f.code, "message": f.message, "severity": "error"}) for f in self._zip_findings(docs, sync=False)]
+        errors += self._test_set_errors(docs, test_set)
         if errors:
             return envelope(
                 '<SendTestSetAsyncResponse xmlns="http://wcf.dian.colombia">'
@@ -207,7 +209,16 @@ class DianService:
     def send_bill_async(self, node, env: str = "2") -> bytes:
         content = _val(node, "contentFile")
         zip_key = str(uuid.uuid4())
-        for name, xml in unzip_documents(content):
+        docs = unzip_documents(content)
+        problems = self._zip_findings(docs, sync=False)
+        if problems:
+            return envelope(
+                '<SendBillAsyncResponse xmlns="http://wcf.dian.colombia">'
+                '<SendBillAsyncResult xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '
+                'xmlns:c="http://schemas.microsoft.com/2003/10/Serialization/Arrays">'
+                + _errors_xml([_line({"code": f.code, "message": f.message, "severity": "error"}) for f in problems])
+                + "<b:ZipKey/></SendBillAsyncResult></SendBillAsyncResponse>")
+        for name, xml in docs:
             self.p.process(xml, file_name=name, zip_key=zip_key, test_set_id="", via="SendBillAsync", env=env, zip_name=_val(node, "fileName"))
         return envelope(
             '<SendBillAsyncResponse xmlns="http://wcf.dian.colombia">'
@@ -221,8 +232,9 @@ class DianService:
         docs = unzip_documents(content)
         if not docs:
             raise ValueError("el zip no contiene ningún XML")
-        if len(docs) > 1 and self.store.settings().get("official_rules", "0") in ("1", "true", "on"):
-            return self._sync_refusal(op, "SBX-ZIP-001", "El servicio síncrono recibe un único documento por ZIP; este trae %d (anexo 6.5.8)." % len(docs))
+        problems = self._zip_findings(docs, sync=True)
+        if problems:
+            return self._sync_refusal(op, problems[0])
         doc = self.p.process(docs[0][1], file_name=docs[0][0], zip_key="", test_set_id="", via=op, env=env, zip_name=_val(node, "fileName"))
         return envelope(
             f'<{op}Response xmlns="http://wcf.dian.colombia">'
@@ -232,9 +244,13 @@ class DianService:
             + dian_response_xml(doc, wrapper="b:Content").replace("<b:Content>", "").replace("</b:Content>", "")
             + f"</{op}Result></{op}Response>")
 
-    def _sync_refusal(self, op: str, code: str, message: str) -> bytes:
-        """Rechazo del servicio síncrono antes de leer ningún documento (ZIP con más de un XML)."""
-        doc = {"id": 0, "is_valid": 0, "uuid": "", "file_name": "", "findings": [{"code": code, "message": message, "severity": "error"}]}
+    def _zip_findings(self, docs, sync: bool) -> list:
+        return files.zip_count_findings(len(docs), sync) if self.store.settings().get("official_rules", "0") in ("1", "true", "on") else []
+
+    def _sync_refusal(self, op: str, finding) -> bytes:
+        """Rechazo del servicio síncrono antes de leer ningún documento (ZIP vacío o con más de un XML)."""
+        doc = {"id": 0, "is_valid": 0, "uuid": "", "file_name": "",
+               "findings": [{"code": finding.code, "message": finding.message, "severity": "error"}]}
         return envelope(
             f'<{op}Response xmlns="http://wcf.dian.colombia">'
             f'<{op}Result xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '

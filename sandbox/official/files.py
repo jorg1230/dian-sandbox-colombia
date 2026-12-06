@@ -43,3 +43,14 @@ def xml_name_findings(xml_name: str, kind: str, issuer_nit: str) -> list:
     if int(m["seq"], 16) == 0:
         out.append(_finding("SBX-FILE-004", "El consecutivo del archivo debe estar entre 00000001 y FFFFFFFF.", xml_name))
     return out
+
+
+def zip_count_findings(count: int, sync: bool) -> list:
+    """Cantidad de documentos del ZIP (numerales 7.8 a 7.10): vacío no se acepta; el servicio síncrono recibe uno y los asíncronos menos de 51."""
+    if count == 0:
+        return [_finding("SBX-ZIP-003", "El archivo ZIP no contiene ningún XML.")]
+    if sync and count > 1:
+        return [_finding("SBX-ZIP-001", f"El servicio síncrono recibe un único documento por ZIP; este trae {count}.")]
+    if not sync and count > MAX_ASYNC_DOCUMENTS:
+        return [_finding("SBX-ZIP-002", f"El ZIP trae {count} documentos; el máximo por envío es {MAX_ASYNC_DOCUMENTS}.")]
+    return []

@@ -50,3 +50,16 @@ def test_sync_service_takes_one_document_per_zip(app, client, store):
 def test_responses_carry_the_wcf_action_header(client):
     body = client.post("/WcfDianCustomerServices.svc", data=soap("GetStatus", trackId="x"), content_type="application/soap+xml").get_data(as_text=True)
     assert "IWcfDianCustomerServices/GetStatusResponse</a:Action>" in body
+
+
+def test_async_services_take_up_to_fifty_documents(client, store):
+    store.set_settings({"official_rules": "1"})
+    big = client.post("/WcfDianCustomerServices.svc", data=soap("SendBillAsync", fileName="z0900000001000260000000a.zip",
+                                                                   contentFile=_zip(*[f"{i}.xml" for i in range(51)])),
+                      content_type="application/soap+xml").get_data(as_text=True)
+    assert "SBX-ZIP-002" in big and "<b:ZipKey/>" in big
+    empty = client.post("/WcfDianCustomerServices.svc", data=soap("SendBillAsync", fileName="z0900000001000260000000a.zip",
+                                                                    contentFile=_zip()),
+                        content_type="application/soap+xml").get_data(as_text=True)
+    assert "SBX-ZIP-003" in empty
+    assert files.zip_count_findings(50, sync=False) == [] and files.zip_count_findings(1, sync=True) == []

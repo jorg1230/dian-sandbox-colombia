@@ -536,6 +536,9 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
     if p.kind == "attached_document":
         return findings + _validate_attached(p, root, ctx, flag("allow_external_references")), extra
     if p.kind in ("payroll", "payroll_adjustment", "event"):
+        if p.kind != "event" and flag("official_rules"):
+            from .official import payroll          # anexo técnico de nómina electrónica (v1.0, Res. 000013/2021)
+            findings += payroll.check(p, root, s)
         findings += _validate_non_ubl(p, ctx, root)
         return findings, extra
 
