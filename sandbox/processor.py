@@ -1,28 +1,32 @@
 """Procesa un XML recibido: lo lee, aplica las reglas y lo guarda con su resultado."""
 from __future__ import annotations
 
+from . import habilitacion as hab
 from . import ubl
-from .store import Store
+from .store import Store, now_iso
 
 
 class Processor:
     def __init__(self, store: Store):
         self.store = store
 
-    def _ctx(self) -> dict:
+    def _ctx(self, env: str | None = None) -> dict:
         return {
             "settings": self.store.settings(),
             "ranges": self.store.ranges(),
             "accepted_by_number": self.store.accepted_by_number,
             "accepted_by_uuid": self.store.accepted_by_uuid,
+            "has_event": self.store.has_accepted_event,
+            "endpoint_env": env,                         # servicio al que llegó el documento (None = subida manual)
+            "habilitado": self.habilitado,
         }
 
     def process(self, xml: bytes, file_name: str = "", zip_key: str = "", test_set_id: str = "",
-                via: str = "upload") -> dict:
+                via: str = "upload", env: str | None = None) -> dict:
         parsed, root, findings = ubl.parse(xml)
         extra: dict = {}
         if parsed is not None:
-            more, extra = ubl.validate(parsed, root, self._ctx())
+            more, extra = ubl.validate(parsed, root, self._ctx(env))
             findings += more
         accepted = ubl.is_accepted(findings)
         pdict = parsed.as_dict() if parsed else {}
@@ -47,22 +51,68 @@ class Processor:
             "xml": xml,
         }
         doc_id = self.store.add_document(doc)
+        if accepted and via == "SendTestSetAsync" and parsed is not None:
+            self._update_habilitation(hab.MODE_OF_KIND.get(parsed.kind))
         return self.store.document(doc_id)
 
-    # --------------------------------------------------------- set de pruebas
-    def set_progress(self) -> dict:
+    # --------------------------------------------------------- set de pruebas y habilitación
+    def mode_progress(self, mode: str) -> dict:
+        """Avance del set de pruebas de un modo, con su software y su estado (registrado, en pruebas, habilitado)."""
         s = self.store.settings()
-        counts = self.store.counts(s.get("test_set_id") or None)
-        need = {
-            "invoice": int(s.get("need_invoices", 1)),
-            "credit_note": int(s.get("need_credit_notes", 2)),
-            "debit_note": int(s.get("need_debit_notes", 2)),
-        }
-        if int(s.get("need_payrolls", 0)):
-            need["payroll"] = int(s["need_payrolls"])
-        rows = [{"kind": k, "label": ubl.KIND_LABELS[k], "have": counts.get(k, 0), "need": n,
-                 "done": counts.get(k, 0) >= n} for k, n in need.items()]
-        return {"rows": rows, "complete": all(r["done"] for r in rows)}
+        software_id, _pin, test_set_id = hab.creds(s, mode)
+        counts = self.store.counts(test_set_id or None)
+        rows = [{"kind": k, "label": ubl.KIND_LABELS[k], "have": counts.get(k, 0), "need": n, "done": counts.get(k, 0) >= n}
+                for k, n in hab.needs(s, mode)]
+        complete = all(r["done"] for r in rows)
+        if s.get(f"hab_{mode}") or not rows:             # sin documentos exigidos el modo no necesita set
+            state = "habilitado"
+        else:
+            state = "en_pruebas" if any(r["have"] for r in rows) else "registrado"
+        return {"mode": mode, "label": hab.MODE_LABELS[mode], "rows": rows, "complete": complete, "state": state,
+                "habilitated_at": s.get(f"hab_{mode}", ""), "software_id": software_id, "test_set_id": test_set_id}
+
+    def set_progress(self) -> dict:
+        modes = {m: self.mode_progress(m) for m in hab.MODES}
+        return {"rows": [{**r, "mode": m} for m in hab.MODES for r in modes[m]["rows"]],
+                "complete": all(p["complete"] for p in modes.values()), "modes": modes}
+
+    def habilitado(self, mode: str) -> bool:
+        return self.mode_progress(mode)["state"] == "habilitado"
+
+    def _update_habilitation(self, mode: str | None):
+        """Al completarse el set de un modo queda habilitado (se guarda la fecha); no se pierde aunque luego lleguen más envíos."""
+        if mode and self.store.settings().get(f"hab_{mode}") == "" and (p := self.mode_progress(mode))["rows"] and p["complete"]:
+            self.store.set_settings({f"hab_{mode}": now_iso()})
+
+    # --------------------------------------------------------- numeración de producción
+    def request_production_range(self, kind: str, prefix: str, from_number, to_number) -> tuple[dict | None, list[str]]:
+        """Simula «Solicitar numeración»: la DIAN autoriza el rango (resolución, vigencia, clave técnica) si el modo está habilitado.
+        El rango queda sin asociar: hay que asociarlo al software (``associate_range``) antes de poder usarlo."""
+        if kind not in hab.RANGE_KINDS:
+            return None, [f"Tipo de numeración desconocido: {kind}."]
+        mode = "invoice" if kind == "invoice" else "support"
+        if not self.habilitado(mode):
+            return None, [f"Para solicitar numeración de producción el software de {hab.MODE_LABELS[mode]} debe estar habilitado."]
+        rng = hab.new_production_range(kind, prefix or "", from_number or 0, to_number or 0)
+        errors = hab.range_errors(rng)
+        if errors:
+            return None, errors
+        overlap = [r for r in self.store.ranges() if r["environment"] == "1" and r["kind"] == kind and r["prefix"] == rng["prefix"]
+                   and not (rng["to_number"] < r["from_number"] or rng["from_number"] > r["to_number"])]
+        if overlap:
+            return None, [f"El prefijo {rng['prefix']} ya tiene un rango de producción que se cruza con ese."]
+        rng["id"] = self.store.add_range(rng)
+        return rng, []
+
+    def associate_range(self, range_id: int) -> list[str]:
+        """Simula «Asociar prefijos»: deja el rango a disposición del software (también de GetNumberingRange)."""
+        rng = self.store.range(range_id)
+        if not rng:
+            return ["No existe ese rango."]
+        errors = hab.range_errors({**rng, "associated": 1}, lambda kind: self.habilitado("invoice" if kind == "invoice" else "support"))
+        if not errors:
+            self.store.associate_range(range_id)
+        return errors
 
     # --------------------------------------------------------- lista de preparación
     def readiness(self) -> list[dict]:
@@ -79,6 +129,15 @@ class Processor:
         for r in progress["rows"]:
             add(f"set_{r['kind']}", f"{r['label']}: {r['need']} aceptada(s) en el set de pruebas", r["done"], True,
                 f"{r['have']} de {r['need']}")
+        strict = hab.is_strict(self.store.settings())
+        if strict:
+            for m, pm in progress["modes"].items():
+                add(f"hab_{m}", f"{pm['label']}: software habilitado", pm["state"] == "habilitado", True,
+                    pm["habilitated_at"] or {"registrado": "Registrado, sin documentos de prueba", "en_pruebas": "En pruebas",
+                                             "habilitado": "No se exige set"}[pm["state"]])
+            prod = [r for r in self.store.ranges() if r["environment"] == "1" and r["associated"]]
+            add("production_numbering", "Numeración de producción autorizada y asociada al software", bool(prod), False,
+                ", ".join(sorted({r["prefix"] for r in prod})))
         add("send_test_set", "El software envía con SendTestSetAsync y el TestSetId", ops.get("SendTestSetAsync", 0) > 0,
             True)
         add("status", "El software consulta el resultado (GetStatusZip o GetStatus)",

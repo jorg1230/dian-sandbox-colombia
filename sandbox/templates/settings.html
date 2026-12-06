@@ -8,40 +8,65 @@
   <div class="row">
     <div><label>NIT del emisor (sin DV)</label><input type="text" name="issuer_nit" value="{{ s.issuer_nit }}"></div>
     <div><label>Razón social</label><input type="text" name="issuer_name" value="{{ s.issuer_name }}"></div>
-    <div><label>Software ID</label><input type="text" name="software_id" value="{{ s.software_id }}"></div>
-    <div><label>PIN del software</label><input type="text" name="software_pin" value="{{ s.software_pin }}"></div>
-    <div><label>TestSetId</label><input type="text" name="test_set_id" value="{{ s.test_set_id }}"></div>
+    <div><label>NIT del proveedor tecnológico (vacío = el del emisor)</label><input type="text" name="provider_nit" value="{{ s.provider_nit }}"></div>
     <div><label>Clave técnica por defecto</label><input type="text" name="technical_key" value="{{ s.technical_key }}"></div>
     <div><label>Contraseña del certificado .p12</label><input type="text" name="cert_password" value="{{ s.cert_password }}"></div>
   </div>
   <p class="muted">Si cambias el NIT o la contraseña, el certificado de prueba se genera de nuevo la próxima vez que lo descargues.</p>
 </div>
 
-<h2>Requisitos del set de pruebas</h2>
-<div class="card"><div class="row">
-  <div><label>Facturas</label><input type="number" name="need_invoices" value="{{ s.need_invoices }}" min="0"></div>
-  <div><label>Notas crédito</label><input type="number" name="need_credit_notes" value="{{ s.need_credit_notes }}" min="0"></div>
-  <div><label>Notas débito</label><input type="number" name="need_debit_notes" value="{{ s.need_debit_notes }}" min="0"></div>
-  <div><label>Nóminas electrónicas (0 = no se exige)</label><input type="number" name="need_payrolls" value="{{ s.need_payrolls }}" min="0"></div>
-</div></div>
+<h2>Software y set de pruebas por modo</h2>
+<p class="muted">Cada modo tiene su propio software (ID, PIN, TestSetId) y su propio set. Si dejas vacío el de documento soporte o el de nómina, usa el de facturación.</p>
+<div class="card"><h3 style="margin-top:0">Facturación electrónica
+  {% if progress.modes.invoice.state == 'habilitado' %}<span class="badge ok">HABILITADO</span>{% else %}<span class="badge warn">{{ progress.modes.invoice.state|upper }}</span>{% endif %}</h3>
+  <div class="row">
+    <div><label>Software ID</label><input type="text" name="software_id" value="{{ s.software_id }}"></div>
+    <div><label>PIN</label><input type="text" name="software_pin" value="{{ s.software_pin }}"></div>
+    <div><label>TestSetId</label><input type="text" name="test_set_id" value="{{ s.test_set_id }}"></div>
+    <div><label>Facturas</label><input type="number" name="need_invoices" value="{{ s.need_invoices }}" min="0"></div>
+    <div><label>Notas crédito</label><input type="number" name="need_credit_notes" value="{{ s.need_credit_notes }}" min="0"></div>
+    <div><label>Notas débito</label><input type="number" name="need_debit_notes" value="{{ s.need_debit_notes }}" min="0"></div>
+  </div></div>
+<div class="card"><h3 style="margin-top:0">Documento soporte
+  {% if progress.modes.support.state == 'habilitado' %}<span class="badge ok">HABILITADO</span>{% else %}<span class="badge warn">{{ progress.modes.support.state|upper }}</span>{% endif %}</h3>
+  <div class="row">
+    <div><label>Software ID</label><input type="text" name="support_software_id" value="{{ s.support_software_id }}"></div>
+    <div><label>PIN</label><input type="text" name="support_software_pin" value="{{ s.support_software_pin }}"></div>
+    <div><label>TestSetId</label><input type="text" name="support_test_set_id" value="{{ s.support_test_set_id }}"></div>
+    <div><label>Documentos soporte (0 = no se exige)</label><input type="number" name="need_support_documents" value="{{ s.need_support_documents }}" min="0"></div>
+    <div><label>Notas de ajuste (0 = no se exige)</label><input type="number" name="need_support_adjustments" value="{{ s.need_support_adjustments }}" min="0"></div>
+  </div></div>
+<div class="card"><h3 style="margin-top:0">Nómina electrónica
+  {% if progress.modes.payroll.state == 'habilitado' %}<span class="badge ok">HABILITADO</span>{% else %}<span class="badge warn">{{ progress.modes.payroll.state|upper }}</span>{% endif %}</h3>
+  <div class="row">
+    <div><label>Software ID</label><input type="text" name="payroll_software_id" value="{{ s.payroll_software_id }}"></div>
+    <div><label>PIN</label><input type="text" name="payroll_software_pin" value="{{ s.payroll_software_pin }}"></div>
+    <div><label>TestSetId</label><input type="text" name="payroll_test_set_id" value="{{ s.payroll_test_set_id }}"></div>
+    <div><label>Nóminas (0 = no se exige)</label><input type="number" name="need_payrolls" value="{{ s.need_payrolls }}" min="0"></div>
+    <div><label>Notas de ajuste (0 = no se exige)</label><input type="number" name="need_payroll_adjustments" value="{{ s.need_payroll_adjustments }}" min="0"></div>
+  </div>
+  <p class="muted">Con la habilitación estricta, la nómina solo se habilita cuando la facturación ya está habilitada.</p></div>
 
 <h2>Rangos de numeración</h2>
 <table>
-  <tr><th>Resolución</th><th>Prefijo</th><th>Desde</th><th>Hasta</th><th>Vigente desde</th><th>Vigente hasta</th><th>Clave técnica (opcional)</th></tr>
-  {% for r in ranges %}
+  <tr><th>Ambiente</th><th>Tipo</th><th>Resolución</th><th>Prefijo</th><th>Desde</th><th>Hasta</th><th>Vigente desde</th><th>Vigente hasta</th><th>Clave técnica</th><th>Asociado</th><th></th></tr>
+  {% for r in ranges %}{% set i = loop.index0 %}
   <tr>
-    <td><input type="text" name="r_resolution_{{ loop.index0 }}" value="{{ r.resolution }}"></td>
-    <td><input type="text" name="r_prefix_{{ loop.index0 }}" value="{{ r.prefix }}"></td>
-    <td><input type="number" name="r_from_{{ loop.index0 }}" value="{{ r.from_number }}"></td>
-    <td><input type="number" name="r_to_{{ loop.index0 }}" value="{{ r.to_number }}"></td>
-    <td><input type="date" name="r_vfrom_{{ loop.index0 }}" value="{{ r.valid_from }}"></td>
-    <td><input type="date" name="r_vto_{{ loop.index0 }}" value="{{ r.valid_to }}"></td>
-    <td><input type="text" name="r_key_{{ loop.index0 }}" value="{{ r.technical_key }}"></td>
+    <td><select name="r_env_{{ i }}">{% for k, label in ENV_LABELS.items() %}<option value="{{ k }}" {{ 'selected' if r.environment == k }}>{{ label }}</option>{% endfor %}</select></td>
+    <td><select name="r_kind_{{ i }}">{% for k, label in RANGE_KINDS.items() %}<option value="{{ k }}" {{ 'selected' if r.kind == k }}>{{ label }}</option>{% endfor %}</select></td>
+    <td><input type="text" name="r_resolution_{{ i }}" value="{{ r.resolution }}"></td>
+    <td><input type="text" name="r_prefix_{{ i }}" value="{{ r.prefix }}"></td>
+    <td><input type="number" name="r_from_{{ i }}" value="{{ r.from_number }}"></td>
+    <td><input type="number" name="r_to_{{ i }}" value="{{ r.to_number }}"></td>
+    <td><input type="date" name="r_vfrom_{{ i }}" value="{{ r.valid_from }}"></td>
+    <td><input type="date" name="r_vto_{{ i }}" value="{{ r.valid_to }}"></td>
+    <td><input type="text" name="r_key_{{ i }}" value="{{ r.technical_key }}"></td>
+    <td><input type="checkbox" name="r_assoc_{{ i }}" {{ 'checked' if r.associated }}></td>
+    <td>{% if r.id and r.environment == '1' and not r.associated %}<button class="sec" type="submit" formmethod="post" formaction="{{ url_for('ranges_associate', range_id=r.id) }}">Asociar prefijo</button>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
-<p class="muted">La última fila vacía sirve para agregar un rango. Deja prefijo y desde vacíos para quitarlo.</p>
-
+<p class="muted">La última fila vacía sirve para agregar un rango. Deja prefijo y desde vacíos para quitarlo. En producción exige resolución, clave técnica (facturas) y que el modo esté habilitado para asociar el prefijo.</p>
 <h2>Parámetros de las reglas</h2>
 <div class="card"><div class="row">
   <div><label>UVT vigente (COP) — tope de consumidor final = 5 UVT</label><input type="number" name="uvt_value" value="{{ s.uvt_value }}"></div>
@@ -50,7 +75,8 @@
 
 <h2>Validaciones</h2>
 <div class="card">
-  {% for key, label in [('verify_signature', 'Verificar la firma digital del XML'), ('verify_cufe', 'Recalcular y comparar CUFE/CUDE'),
+  {% for key, label in [('strict_habilitation', 'Habilitación estricta: software por modo, set de pruebas por modo, rangos del NIT y del tipo de software, producción solo con el modo habilitado'),
+     ('verify_signature', 'Verificar la firma digital del XML'), ('verify_cufe', 'Recalcular y comparar CUFE/CUDE'),
      ('verify_totals', 'Verificar que los totales cuadren'), ('require_environment_2', 'Exigir ambiente 2 (habilitación)'),
      ('dian_filter', 'Aplicar el paquete de reglas «filtro DIAN» (partes, impuestos, pago, fechas, QR, moneda, notas, ítems)'),
      ('allow_external_references', 'Permitir referencias a documentos que el simulador no conoce (notas y eventos)')] %}
@@ -59,6 +85,17 @@
 </div>
 <p style="margin-top:18px"><button type="submit">Guardar</button></p>
 </form>
+
+<h2>Solicitar numeración de producción</h2>
+<form method="post" action="{{ url_for('ranges_request') }}" class="card"><div class="row">
+  <div><label>Tipo</label><select name="kind">{% for k, label in RANGE_KINDS.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+  <div><label>Prefijo (1 a 4)</label><input type="text" name="prefix" maxlength="4"></div>
+  <div><label>Desde</label><input type="number" name="from_number" min="1"></div>
+  <div><label>Hasta</label><input type="number" name="to_number" min="1"></div>
+</div>
+<p class="muted">Simula «Solicitar numeración» de la DIAN: autoriza el rango con resolución, vigencia y clave técnica, pero queda sin asociar al software.</p>
+<button type="submit">Solicitar numeración</button></form>
+
 <form method="post" action="{{ url_for('align_samples') }}" style="margin-top:12px">
   <button class="sec" type="submit">Usar los datos de los documentos de muestra (samples/)</button>
   <span class="muted"> — para probar con <code>tools/send_samples.py</code></span>

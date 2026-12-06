@@ -20,6 +20,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from lxml import etree
 
+from . import habilitacion as hab
+
 NS = {
     "inv": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2",
     "cn": "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2",
@@ -32,6 +34,7 @@ NS = {
     "ds": "http://www.w3.org/2000/09/xmldsig#",
     "nom": "dian:gov:co:facturaelectronica:NominaIndividual",
     "noma": "dian:gov:co:facturaelectronica:NominaIndividualDeAjuste",
+    "ad": "urn:oasis:names:specification:ubl:schema:xsd:AttachedDocument-2",
 }
 
 KIND_LABELS = {
@@ -43,6 +46,7 @@ KIND_LABELS = {
     "payroll": "Nómina electrónica",
     "payroll_adjustment": "Nómina electrónica de ajuste",
     "event": "Evento RADIAN",
+    "attached_document": "Contenedor (AttachedDocument)",
 }
 
 EVENT_CODES = {
@@ -71,6 +75,7 @@ class Parsed:
     number: str = ""
     uuid: str = ""
     uuid_scheme: str = ""
+    customization: str = ""         # CustomizationID: tipo de operación (22 / 32 = nota sin referencia a una factura)
     issue_date: str = ""
     issue_time: str = ""
     type_code: str = ""
@@ -179,6 +184,8 @@ def parse(xml: bytes) -> tuple[Parsed | None, etree._Element | None, list[Findin
         return _parse_payroll(root, p, "payroll", "nom:NominaIndividual"), root, findings
     elif qn.namespace == NS["noma"] and qn.localname == "NominaIndividualDeAjuste":
         return _parse_payroll(root, p, "payroll_adjustment", "noma:NominaIndividualDeAjuste"), root, findings
+    elif qn.namespace == NS["ad"] and qn.localname == "AttachedDocument":
+        return _parse_attached(root, p), root, findings
     else:
         return None, root, [Finding("SBX-DOC-001", f"Tipo de documento no reconocido: {{{qn.namespace}}}{qn.localname}")]
 
@@ -189,6 +196,7 @@ def parse(xml: bytes) -> tuple[Parsed | None, etree._Element | None, list[Findin
 def _common_ubl(root, p: Parsed, top: str):
     base = f"/{top}"
     p.number = _text(root, f"{base}/cbc:ID")
+    p.customization = _text(root, f"{base}/cbc:CustomizationID")
     p.uuid = _text(root, f"{base}/cbc:UUID")
     p.uuid_scheme = _text(root, f"{base}/cbc:UUID/@schemeName")
     p.issue_date = _text(root, f"{base}/cbc:IssueDate")
@@ -213,13 +221,65 @@ def _common_ubl(root, p: Parsed, top: str):
     p.discrepancy_code = _text(root, f"{base}/cac:DiscrepancyResponse/cbc:ResponseCode")
 
 
+def _parse_attached(root, p: Parsed) -> Parsed:
+    """Contenedor que se envía al adquirente: la factura firmada y la respuesta de la DIAN dentro de un solo XML.
+    No se llena ``uuid``: es el del documento que contiene, y la búsqueda de documentos aceptados por UUID debe devolver el original."""
+    base = "/ad:AttachedDocument"
+    p.kind = "attached_document"
+    p.number = _text(root, f"{base}/cbc:ID")
+    p.issue_date = _text(root, f"{base}/cbc:IssueDate")
+    p.issue_time = _text(root, f"{base}/cbc:IssueTime")
+    p.environment = _text(root, f"{base}/cbc:ProfileExecutionID")
+    p.issuer_nit = _text(root, f"{base}/cac:SenderParty/cac:PartyTaxScheme/cbc:CompanyID")
+    p.issuer_dv = _text(root, f"{base}/cac:SenderParty/cac:PartyTaxScheme/cbc:CompanyID/@schemeID")
+    p.customer_id = _text(root, f"{base}/cac:ReceiverParty/cac:PartyTaxScheme/cbc:CompanyID")
+    p.reference_number = _text(root, f"{base}/cbc:ParentDocumentID")
+    p.reference_uuid = _text(root, f"{base}/cac:ParentDocumentLineReference/cac:DocumentReference/cbc:UUID")
+    return p
+
+
+def _embedded_xml(root, path: str):
+    """Raíz del XML que va como texto (CDATA) en ``Attachment/ExternalReference/Description``; None si falta o no es XML."""
+    nodes = root.xpath(path, namespaces=NS)
+    try:
+        return etree.fromstring((nodes[0].text or "").strip().encode("utf-8")) if nodes else None
+    except etree.XMLSyntaxError:
+        return None
+
+
+def _validate_attached(p: Parsed, root, ctx: dict, external_ok: bool) -> list[Finding]:
+    """El contenedor debe traer el documento adjunto (el mismo que referencia), la respuesta de la DIAN y apuntar a un documento aceptado."""
+    out: list[Finding] = []
+    document = _embedded_xml(root, "/ad:AttachedDocument/cac:Attachment/cac:ExternalReference/cbc:Description")
+    response = _embedded_xml(root, "/ad:AttachedDocument/cac:ParentDocumentLineReference/cac:DocumentReference/cac:Attachment"
+                                   "/cac:ExternalReference/cbc:Description")
+    if document is None or etree.QName(document).localname not in ("Invoice", "CreditNote", "DebitNote"):
+        out.append(Finding("SBX-AD-001", "El contenedor no trae el documento electrónico adjunto (factura o nota) como XML."))
+    else:
+        number = document.xpath("string(/*/*[local-name()='ID'])")
+        uuid = document.xpath("string(/*/*[local-name()='UUID'])")
+        if number != p.reference_number or uuid != p.reference_uuid:
+            out.append(Finding("SBX-AD-002", f"El documento adjunto ({number}) no es el que el contenedor referencia "
+                                             f"({p.reference_number}): número o UUID distintos."))
+    if response is None or etree.QName(response).localname != "ApplicationResponse":
+        out.append(Finding("SBX-AD-003", "El contenedor no trae la respuesta de validación de la DIAN (ApplicationResponse)."))
+    found = (ctx["accepted_by_uuid"](p.reference_uuid) if p.reference_uuid else None) or \
+            (ctx["accepted_by_number"](p.reference_number) if p.reference_number else None)
+    if not found and not external_ok:
+        out.append(Finding("SBX-AD-004", "El documento que el contenedor referencia no existe entre los aceptados por el simulador "
+                                         "(activa 'permitir referencias externas' si viene de otro sistema)."))
+    return out
+
+
 def _parse_payroll(root, p: Parsed, kind: str, top: str) -> Parsed:
     p.kind = kind
     pfx = top.split(":")[0]
+    # El ajuste del anexo técnico lleva su contenido dentro de «Reemplazar» o «Eliminar»; la disposición plana (todo en la raíz) también se lee.
+    inner = next((n for n in ("Reemplazar", "Eliminar") if root.xpath(f"/{top}/{pfx}:{n}", namespaces=NS)), "")
 
     def P(path: str) -> str:
         """Antepone el prefijo del espacio de nombres a cada segmento (los hijos viven en el mismo espacio)."""
-        segments = []
+        segments = [f"{pfx}:{inner}"] if inner else []
         for seg in path.strip("/").split("/"):
             segments.append(seg if seg.startswith("@") else f"{pfx}:{seg}")
         return f"/{top}/" + "/".join(segments)
@@ -233,19 +293,23 @@ def _parse_payroll(root, p: Parsed, kind: str, top: str) -> Parsed:
     p.type_code = _text(root, P("InformacionGeneral/@TipoXML"))
     p.issuer_nit = _text(root, P("Empleador/@NIT"))
     p.issuer_dv = _text(root, P("Empleador/@DV"))
-    p.customer_id = _text(root, P("Trabajador/@NumeroDocumento"))
+    p.customer_id = _text(root, P("Trabajador/@NumeroDocumento")) or ("0" if inner == "Eliminar" else "")   # «Eliminar»: DocEmp = 0
     p.software_id = _text(root, P("ProveedorXML/@SoftwareID"))
     p.security_code = _text(root, P("ProveedorXML/@SoftwareSC"))
     p.line_extension = fmt(_text(root, P("DevengadosTotal"), "0"))
     p.payable = fmt(_text(root, P("ComprobanteTotal"), "0"))
     p.extra = {"devengados": fmt(_text(root, P("DevengadosTotal"), "0")),
-               "deducciones": fmt(_text(root, P("DeduccionesTotal"), "0"))}
+               "deducciones": fmt(_text(root, P("DeduccionesTotal"), "0")), "adjust_type": inner.lower()}
     return p
 
 
 # ------------------------------------------------------------------------ CUFE
-def cufe_preimage(p: Parsed, key: str) -> str:
-    """Cadena que se hashea para el CUFE (facturas) o CUDE (notas, documento soporte)."""
+def cufe_preimage(p: Parsed, key: str, support: bool = False) -> str:
+    """Cadena que se hashea para el CUFE (facturas), el CUDE (notas) o el CUDS (documento soporte, con habilitación estricta:
+    anexo del documento soporte 14.1.1, NumSNO = vendedor y NitABS = adquirente, solo IVA)."""
+    if support:
+        return "".join([p.number, p.issue_date, p.issue_time, p.line_extension, "01", p.tax_iva, p.payable,
+                        p.issuer_nit, p.customer_id, key, p.environment])
     return "".join([
         p.number, p.issue_date, p.issue_time, p.line_extension,
         "01", p.tax_iva, "04", p.tax_inc, "03", p.tax_ica,
@@ -253,13 +317,14 @@ def cufe_preimage(p: Parsed, key: str) -> str:
     ])
 
 
-def compute_cufe(p: Parsed, technical_key: str, pin: str) -> tuple[str, str]:
+def compute_cufe(p: Parsed, technical_key: str, pin: str, strict: bool = False) -> tuple[str, str]:
     """Devuelve (hash SHA-384, tipo). Facturas usan la clave técnica; notas y documento soporte usan el PIN."""
+    support = strict and p.kind in hab.SUPPORT_KINDS
     if p.kind == "invoice":
         key, label = technical_key, "CUFE"
     else:
-        key, label = pin, "CUDE"
-    return hashlib.sha384(cufe_preimage(p, key).encode("utf-8")).hexdigest(), label
+        key, label = pin, "CUDS" if support else "CUDE"
+    return hashlib.sha384(cufe_preimage(p, key, support).encode("utf-8")).hexdigest(), label
 
 
 def cune_preimage(p: Parsed, pin: str) -> str:
@@ -402,19 +467,36 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
         findings.append(Finding("SBX-DATE-002", f"Fecha de emisión inválida: '{p.issue_date}'."))
     elif d > date.today():
         findings.append(Finding("SBX-DATE-001", "La fecha de emisión es futura."))
-    if flag("require_environment_2") and p.environment != "2":
+    strict = hab.is_strict(s)
+    endpoint_env = ctx.get("endpoint_env")           # "2" habilitación, "1" producción; None = subida manual
+    env = endpoint_env or p.environment
+    mode = hab.MODE_OF_KIND.get(p.kind)
+    if strict:
+        if endpoint_env and p.environment != endpoint_env:
+            findings.append(Finding(
+                "SBX-ENV-001", f"El documento declara ambiente '{p.environment}' pero se envió al servicio de "
+                               f"{hab.ENV_LABELS[endpoint_env]} (ambiente {endpoint_env})."))
+        elif p.environment not in ("1", "2"):
+            findings.append(Finding("SBX-ENV-001", f"Ambiente inválido '{p.environment}': 1 producción, 2 habilitación."))
+        if env == "1" and mode and not ctx.get("habilitado", lambda m: True)(mode):
+            findings.append(Finding(
+                "SBX-HAB-002", f"El software de {hab.MODE_LABELS[mode]} no está habilitado: complete su set de pruebas en "
+                               "habilitación antes de enviar a producción."))
+    elif flag("require_environment_2") and p.environment != "2":
         findings.append(Finding(
             "SBX-ENV-001", f"El simulador representa habilitación: el ambiente debe ser 2 (recibido '{p.environment}')."))
 
-    # Emisor
-    if p.issuer_nit:
-        if p.issuer_dv and p.issuer_dv != nit_check_digit(p.issuer_nit):
+    # Emisor: en el documento soporte y su ajuste quien lo genera es el adquirente (AccountingCustomerParty); el vendedor es el no obligado.
+    support = strict and p.kind in hab.SUPPORT_KINDS
+    issuer = p.customer_id if support else p.issuer_nit
+    if issuer:
+        if p.issuer_dv and not support and p.issuer_dv != nit_check_digit(issuer):
             findings.append(Finding(
                 "SBX-NIT-002", f"El dígito de verificación del emisor no coincide (esperado "
-                               f"{nit_check_digit(p.issuer_nit)}, recibido {p.issuer_dv})."))
-        if s.get("issuer_nit") and p.issuer_nit != s["issuer_nit"]:
+                               f"{nit_check_digit(issuer)}, recibido {p.issuer_dv})."))
+        if s.get("issuer_nit") and issuer != s["issuer_nit"]:
             findings.append(Finding(
-                "SBX-NIT-001", f"El NIT del emisor ({p.issuer_nit}) no es el registrado en el simulador "
+                "SBX-NIT-001", f"El NIT del emisor ({issuer}) no es el registrado en el simulador "
                                f"({s['issuer_nit']})."))
     else:
         findings.append(Finding("SBX-NIT-003", "No se encontró el NIT del emisor."))
@@ -438,39 +520,43 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
                 "SBX-SIG-004", "El simulador no valida que el certificado sea de una entidad certificadora "
                                "autorizada: eso solo lo verifica la DIAN real.", "info"))
 
+    if p.kind == "attached_document":
+        return findings + _validate_attached(p, root, ctx, flag("allow_external_references")), extra
     if p.kind in ("payroll", "payroll_adjustment", "event"):
         findings += _validate_non_ubl(p, ctx, root)
         return findings, extra
 
-    # Software y código de seguridad
-    if s.get("software_id") and p.software_id and p.software_id != s["software_id"]:
+    # Software y código de seguridad (el del modo del documento: facturación, documento soporte o nómina)
+    sw_id, sw_pin, _ = hab.creds(s, mode if strict else None)
+    if sw_id and p.software_id and p.software_id != sw_id:
         findings.append(Finding(
-            "SBX-SW-001", "El SoftwareID del documento no es el registrado en el simulador."))
+            "SBX-SW-001", "El SoftwareID del documento no es el registrado en el simulador"
+                          + (f" para {hab.MODE_LABELS[mode]}." if strict and mode else ".")))
     elif not p.software_id:
         findings.append(Finding("SBX-SW-003", "El documento no trae SoftwareID."))
-    if p.software_id and s.get("software_pin"):
-        expected = software_security_code(p.software_id, s["software_pin"], p.number)
+    if p.software_id and sw_pin:
+        expected = software_security_code(p.software_id, sw_pin, p.number)
         if p.security_code != expected:
             findings.append(Finding(
                 "SBX-SW-002", "El SoftwareSecurityCode no corresponde a SoftwareID + PIN + número del documento."))
 
     # CUFE / CUDE
     if flag("verify_cufe"):
-        range_key = _range_key(p, ctx)
-        key = range_key if p.kind == "invoice" else s.get("software_pin", "")
+        range_key = _range_key(p, ctx, strict, env)
+        key = range_key if p.kind == "invoice" else sw_pin
         if not key:
             findings.append(Finding("SBX-CUFE-002", "No hay clave técnica/PIN configurados: no se verificó el CUFE.",
                                     "warning"))
         else:
-            expected, label = compute_cufe(p, key, s.get("software_pin", ""))
+            expected, label = compute_cufe(p, key, sw_pin, strict)
             extra["expected_uuid"] = expected
             if p.uuid.lower() != expected:
                 findings.append(Finding(
                     "SBX-CUFE-001", f"El {label} del documento no coincide con el calculado por el simulador."))
 
-    # Numeración
-    if p.kind == "invoice":
-        findings += _validate_numbering(p, ctx)
+    # Numeración autorizada (facturas; con habilitación estricta también el documento soporte)
+    if p.kind in (("invoice", "support_document") if strict else ("invoice",)):
+        findings += _validate_numbering(p, ctx, strict, env)
 
     # Totales
     if flag("verify_totals"):
@@ -484,14 +570,19 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
         if not p.discrepancy_code:
             findings.append(Finding("SBX-NC-001", "La nota no trae el concepto de corrección (DiscrepancyResponse)."))
         if not p.reference_number and not p.reference_uuid:
-            findings.append(Finding("SBX-REF-001", "La nota no referencia el documento que corrige (BillingReference)."))
-        elif not flag("allow_external_references"):
+            if p.customization not in FREE_NOTE_OPERATIONS:              # la nota sin referencia (22 / 32) se admite
+                findings.append(Finding("SBX-REF-001", "La nota no referencia el documento que corrige (BillingReference)."))
+        else:
             found = (ctx["accepted_by_uuid"](p.reference_uuid) if p.reference_uuid else None) or \
                     (ctx["accepted_by_number"](p.reference_number) if p.reference_number else None)
-            if not found:
+            if not found and not flag("allow_external_references"):
                 findings.append(Finding(
                     "SBX-REF-002", "El documento referenciado no existe entre los aceptados por el simulador "
                                    "(activa 'permitir referencias externas' si viene de otro sistema)."))
+            elif found and found["kind"] == "invoice" and found["uuid"] and ctx["has_event"](found["uuid"], "033"):
+                findings.append(Finding(
+                    "SBX-REF-003", "La factura que corrige ya tiene aceptación expresa (evento 033): la DIAN no admite notas "
+                                   "sobre una factura aceptada expresamente."))
 
     # Paquete de reglas "filtro DIAN" (estructura, partes, impuestos, pago, fechas, QR, moneda, notas, ítems)
     if flag("dian_filter"):
@@ -506,16 +597,27 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
     return findings, extra
 
 
-def _range_key(p: Parsed, ctx: dict) -> str:
+def _range_key(p: Parsed, ctx: dict, strict: bool = False, env: str = "") -> str:
     for r in ctx["ranges"]:
+        if strict and (str(r.get("environment") or "2") != env or (r.get("kind") or "invoice") != "invoice"):
+            continue
         pref = r.get("prefix") or ""
         if pref and p.number.startswith(pref) and r.get("technical_key"):
             return r["technical_key"]
     return ctx["settings"].get("technical_key", "")
 
 
-def _validate_numbering(p: Parsed, ctx: dict) -> list[Finding]:
+FREE_NOTE_OPERATIONS = ("22", "32")      # nota crédito / débito sin referencia a una factura
+
+
+def _validate_numbering(p: Parsed, ctx: dict, strict: bool = False, env: str = "") -> list[Finding]:
     ranges = ctx["ranges"]
+    if strict:                       # solo la numeración de este tipo de documento y de este ambiente
+        kind = hab.RANGE_KIND_OF_KIND[p.kind]
+        ranges = [r for r in ranges if (r.get("kind") or "invoice") == kind and str(r.get("environment") or "2") == env]
+        if not ranges:
+            return [Finding("SBX-NUM-001", f"No hay numeración de {hab.RANGE_KINDS[kind]} autorizada en "
+                                           f"{hab.ENV_LABELS.get(env, env)}: solicítela y asocie el prefijo al software.")]
     if not ranges:
         return []
     for r in ranges:
@@ -527,6 +629,9 @@ def _validate_numbering(p: Parsed, ctx: dict) -> list[Finding]:
             continue
         n = int(digits)
         if int(r["from_number"]) <= n <= int(r["to_number"]):
+            if strict and env == "1" and not r.get("associated", 1):
+                return [Finding("SBX-NUM-003", f"El prefijo {pref} tiene resolución pero no está asociado al software "
+                                               "(falta «Asociar prefijos» en el portal).")]
             d = _parse_issue_dt(p)
             vf, vt = r.get("valid_from") or "", r.get("valid_to") or ""
             if d and vf and str(d) < vf:
@@ -540,6 +645,8 @@ def _validate_numbering(p: Parsed, ctx: dict) -> list[Finding]:
 def _validate_non_ubl(p: Parsed, ctx: dict, root) -> list[Finding]:
     findings: list[Finding] = []
     s = ctx["settings"]
+    strict = hab.is_strict(s)
+    sw_id, sw_pin, _ = hab.creds(s, "payroll" if strict else None)
     if p.kind == "event":
         if p.event_code not in EVENT_CODES:
             findings.append(Finding("SBX-EVT-001", f"Código de evento desconocido: '{p.event_code}'."))
@@ -554,14 +661,14 @@ def _validate_non_ubl(p: Parsed, ctx: dict, root) -> list[Finding]:
         if not p.uuid:
             findings.append(Finding("SBX-CUNE-001", "La nómina no trae CUNE."))
         elif s.get("verify_cufe", "0") in ("1", "true", "on"):
-            if not s.get("software_pin"):
+            if not sw_pin:
                 findings.append(Finding("SBX-CUNE-003", "No hay PIN configurado: no se verificó el CUNE.", "warning"))
-            elif p.uuid.lower() != compute_cune(p, s["software_pin"]):
+            elif p.uuid.lower() != compute_cune(p, sw_pin):
                 findings.append(Finding("SBX-CUNE-001", "El CUNE de la nómina no coincide con el calculado por el simulador."))
-        if s.get("software_id") and p.software_id and p.software_id != s["software_id"]:
-            findings.append(Finding("SBX-SW-001", "El SoftwareID del documento no es el registrado en el simulador."))
-        if p.software_id and s.get("software_pin") and p.security_code != software_security_code(
-                p.software_id, s["software_pin"], p.number):
+        if sw_id and p.software_id and p.software_id != sw_id:
+            findings.append(Finding("SBX-SW-001", "El SoftwareID del documento no es el registrado en el simulador"
+                                                  + (f" para {hab.MODE_LABELS['payroll']}." if strict else ".")))
+        if p.software_id and sw_pin and p.security_code != software_security_code(p.software_id, sw_pin, p.number):
             findings.append(Finding("SBX-SW-002", "El SoftwareSC no corresponde a SoftwareID + PIN + número del documento."))
         if s.get("dian_filter", "0") in ("1", "true", "on"):
             from . import dian_rules

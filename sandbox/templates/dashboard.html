@@ -2,15 +2,23 @@
 {% block title %}Resumen{% endblock %}
 {% block body %}
 <h1>Resumen</h1>
-<p class="sub">Servicio SOAP simulado de habilitación. Conecta tu software a <code>{{ soap_url }}</code>.</p>
+<p class="sub">Servicio SOAP simulado. Habilitación: <code>{{ soap_url }}</code> · Producción: <code>{{ soap_url_prod }}</code>.</p>
 
-<h2>Set de pruebas {% if progress.complete %}<span class="badge ok">COMPLETO</span>{% else %}<span class="badge warn">EN CURSO</span>{% endif %}</h2>
+{% for m in MODES %}{% set pm = progress.modes[m] %}
+<h2>{{ pm.label }}
+  {% if pm.state == 'habilitado' %}<span class="badge ok">HABILITADO</span>
+  {% elif pm.state == 'en_pruebas' %}<span class="badge warn">EN PRUEBAS</span>
+  {% else %}<span class="badge info">REGISTRADO</span>{% endif %}</h2>
+{% if pm.rows %}
 <div class="grid">
-  {% for r in progress.rows %}
+  {% for r in pm.rows %}
   <div class="card stat {{ 'done' if r.done }}"><div class="n">{{ r.have }} / {{ r.need }}</div><div class="l">{{ r.label }}s aceptadas</div></div>
   {% endfor %}
-  <div class="card stat"><div class="n">{{ totals.total }}</div><div class="l">documentos recibidos ({{ totals.valid }} aceptados, {{ totals.rejected }} rechazados)</div></div>
 </div>
+{% else %}<p class="muted">Sin documentos de prueba exigidos: se considera habilitado.</p>{% endif %}
+{% if pm.habilitated_at %}<p class="muted">Habilitado el {{ pm.habilitated_at }}.</p>{% endif %}
+{% endfor %}
+<div class="grid"><div class="card stat"><div class="n">{{ totals.total }}</div><div class="l">documentos recibidos ({{ totals.valid }} aceptados, {{ totals.rejected }} rechazados)</div></div></div>
 
 <h2>Últimos documentos</h2>
 {% if docs %}

@@ -10,7 +10,7 @@
 <div class="banner" role="alert">{{ BANNER }}</div>
 <header class="top"><div class="in">
   <a class="logo" href="{{ url_for('dashboard') }}">DIAN Sandbox <span class="muted" style="font-weight:400">v{{ VERSION }}</span></a>
-  <nav>
+  {% if not auth_locked %}<nav>
     {% set ep = request.endpoint %}
     <a href="{{ url_for('dashboard') }}" class="{{ 'on' if ep == 'dashboard' }}">Resumen</a>
     <a href="{{ url_for('connect') }}" class="{{ 'on' if ep == 'connect' }}">Conectar</a>
@@ -19,7 +19,8 @@
     <a href="{{ url_for('upload') }}" class="{{ 'on' if ep == 'upload' }}">Subir XML</a>
     <a href="{{ url_for('rules') }}" class="{{ 'on' if ep == 'rules' }}">Reglas</a>
     <a href="{{ url_for('settings') }}" class="{{ 'on' if ep == 'settings' }}">Configuración</a>
-  </nav>
+    {% if auth_enabled %}<a href="{{ url_for('logout') }}">Salir</a>{% endif %}
+  </nav>{% endif %}
 </div></header>
 <main>
   {% for m in get_flashed_messages() %}<div class="flash">{{ m }}</div>{% endfor %}

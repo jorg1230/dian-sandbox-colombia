@@ -12,10 +12,16 @@ from xml.sax.saxutils import escape
 from lxml import etree
 
 from . import TAG
+from . import habilitacion as hab
+from . import ubl
 from .processor import Processor
 
 WCF_NS = "http://wcf.dian.colombia"
 SOAP_NS = "http://www.w3.org/2003/05/soap-envelope"
+
+
+class SoapFault(Exception):
+    """Falla SOAP que el cliente debe ver tal cual (operación inexistente en ese servicio, por ejemplo)."""
 
 
 def _now_z() -> str:
@@ -113,7 +119,8 @@ class DianService:
         self.store = processor.store
 
     # ------------------------------------------------------------------ entrada
-    def handle(self, body: bytes, soap_action: str = "") -> tuple[bytes, int]:
+    def handle(self, body: bytes, soap_action: str = "", env: str = "2") -> tuple[bytes, int]:
+        """``env`` es el servicio al que llegó la solicitud: "2" habilitación, "1" producción."""
         try:
             root = etree.fromstring(body, parser=etree.XMLParser(resolve_entities=False, no_network=True))
         except etree.XMLSyntaxError:
@@ -136,26 +143,47 @@ class DianService:
             return fault(f"Operación no soportada por el simulador: {op}"), 400
         self.store.log_op(op)
         try:
-            return handler(bodies[0]), 200
+            return handler(bodies[0], env), 200
+        except SoapFault as exc:
+            return fault(str(exc)), 400
         except (ValueError, zipfile.BadZipFile) as exc:
             return fault(f"Contenido inválido: {exc}"), 400
 
     # ---------------------------------------------------------------- operaciones
-    def send_test_set_async(self, node) -> bytes:
+    def _test_set_errors(self, docs: list[tuple[str, bytes]], test_set: str) -> list[str]:
+        """TestSetId de cada documento (el de su modo) y, con habilitación estricta, la nómina solo con la facturación habilitada."""
+        s = self.store.settings()
+        strict = hab.is_strict(s)
+        errors: list[str] = []
+        for _name, xml in docs:
+            parsed, _root, _f = ubl.parse(xml)
+            mode = hab.MODE_OF_KIND.get(parsed.kind) if parsed else None
+            expected = hab.creds(s, mode if strict else None)[2]
+            if expected and test_set != expected:
+                where = f" para {hab.MODE_LABELS[mode]}" if strict and mode else ""
+                errors.append(f"{TAG} El TestSetId enviado no corresponde al registrado para este software{where}.")
+            if strict and mode == "payroll" and not self.p.habilitado("invoice"):
+                errors.append(f"{TAG} SBX-HAB-001: para habilitar la nómina electrónica primero debe estar habilitado como "
+                              "facturador electrónico.")
+        return list(dict.fromkeys(errors))
+
+    def send_test_set_async(self, node, env: str = "2") -> bytes:
         file_name, content, test_set = _val(node, "fileName"), _val(node, "contentFile"), _val(node, "testSetId")
-        expected = self.store.settings().get("test_set_id", "")
+        if env == "1" and hab.is_strict(self.store.settings()):
+            raise SoapFault("SendTestSetAsync solo existe en el servicio de habilitación; en producción use SendBillSync.")
         if not content:
             raise ValueError("falta contentFile")
-        if expected and test_set != expected:
+        docs = unzip_documents(content)
+        errors = self._test_set_errors(docs, test_set)
+        if errors:
             return envelope(
                 '<SendTestSetAsyncResponse xmlns="http://wcf.dian.colombia">'
                 '<SendTestSetAsyncResult xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '
                 'xmlns:c="http://schemas.microsoft.com/2003/10/Serialization/Arrays">'
-                + _errors_xml([f"{TAG} El TestSetId enviado no corresponde al registrado para este software."])
-                + "<b:ZipKey/></SendTestSetAsyncResult></SendTestSetAsyncResponse>")
+                + _errors_xml(errors) + "<b:ZipKey/></SendTestSetAsyncResult></SendTestSetAsyncResponse>")
         zip_key = str(uuid.uuid4())
-        for name, xml in unzip_documents(content):
-            self.p.process(xml, file_name=name or file_name, zip_key=zip_key, test_set_id=test_set, via="SendTestSetAsync")
+        for name, xml in docs:
+            self.p.process(xml, file_name=name or file_name, zip_key=zip_key, test_set_id=test_set, via="SendTestSetAsync", env=env)
         return envelope(
             '<SendTestSetAsyncResponse xmlns="http://wcf.dian.colombia">'
             '<SendTestSetAsyncResult xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '
@@ -163,24 +191,24 @@ class DianService:
             f"<b:ErrorMessageList/><b:ZipKey>{zip_key}</b:ZipKey></SendTestSetAsyncResult>"
             "</SendTestSetAsyncResponse>")
 
-    def send_bill_async(self, node) -> bytes:
+    def send_bill_async(self, node, env: str = "2") -> bytes:
         content = _val(node, "contentFile")
         zip_key = str(uuid.uuid4())
         for name, xml in unzip_documents(content):
-            self.p.process(xml, file_name=name, zip_key=zip_key, test_set_id="", via="SendBillAsync")
+            self.p.process(xml, file_name=name, zip_key=zip_key, test_set_id="", via="SendBillAsync", env=env)
         return envelope(
             '<SendBillAsyncResponse xmlns="http://wcf.dian.colombia">'
             '<SendBillAsyncResult xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '
             'xmlns:c="http://schemas.microsoft.com/2003/10/Serialization/Arrays">'
             f"<b:ErrorMessageList/><b:ZipKey>{zip_key}</b:ZipKey></SendBillAsyncResult></SendBillAsyncResponse>")
 
-    def send_bill_sync(self, node) -> bytes:
+    def send_bill_sync(self, node, env: str = "2") -> bytes:
         content = _val(node, "contentFile")
         op = etree.QName(node).localname
         docs = unzip_documents(content)
         if not docs:
             raise ValueError("el zip no contiene ningún XML")
-        doc = self.p.process(docs[0][1], file_name=docs[0][0], zip_key="", test_set_id="", via=op)
+        doc = self.p.process(docs[0][1], file_name=docs[0][0], zip_key="", test_set_id="", via=op, env=env)
         return envelope(
             f'<{op}Response xmlns="http://wcf.dian.colombia">'
             f'<{op}Result xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '
@@ -189,7 +217,7 @@ class DianService:
             + dian_response_xml(doc, wrapper="b:Content").replace("<b:Content>", "").replace("</b:Content>", "")
             + f"</{op}Result></{op}Response>")
 
-    def get_status_zip(self, node) -> bytes:
+    def get_status_zip(self, node, env: str = "2") -> bytes:
         track = _val(node, "trackId")
         docs = self.store.by_zip_key(track)
         inner = "".join(dian_response_xml(d) for d in docs) if docs else (
@@ -202,7 +230,7 @@ class DianService:
             'xmlns:c="http://schemas.microsoft.com/2003/10/Serialization/Arrays" '
             f'xmlns:i="http://www.w3.org/2001/XMLSchema-instance">{inner}</GetStatusZipResult></GetStatusZipResponse>')
 
-    def get_status(self, node) -> bytes:
+    def get_status(self, node, env: str = "2") -> bytes:
         track = _val(node, "trackId")
         d = self.store.by_track_id(track)
         if d:
@@ -217,9 +245,42 @@ class DianService:
             'xmlns:c="http://schemas.microsoft.com/2003/10/Serialization/Arrays" '
             f'xmlns:i="http://www.w3.org/2001/XMLSchema-instance">{inner}</GetStatusResult></GetStatusResponse>')
 
-    def get_numbering_range(self, node) -> bytes:
+    #: OperationCode de GetNumberingRange (Anexo técnico, numeral 7.15.3) y su texto en el simulador.
+    NUMBERING_MESSAGES = {
+        "100": "Consulta simulada", "301": "No se encontró ningún rango de numeración para el NIT consultado.",
+        "302": "No hay prefijos asociados al código del software.",
+        "303": "El código del software no corresponde al NIT del proveedor.",
+        "401": "El NIT del proveedor no está autorizado para consultar los rangos de ese NIT.",
+    }
+
+    def _numbering_ranges(self, node, env: str) -> tuple[str, list[dict]]:
+        """Con habilitación estricta responde como la DIAN: solo rangos del NIT, del ambiente y del tipo del software,
+        ya asociados a él; si no hay, el código dice por qué (301, 302, 303 o 401)."""
+        s = self.store.settings()
+        ranges = self.store.ranges()
+        if not hab.is_strict(s):
+            return "100", ranges
+        account, provider, software = _val(node, "accountCode"), _val(node, "accountCodeT"), _val(node, "softwareCode")
+        issuer = s.get("issuer_nit", "")
+        authorized = {n for n in (issuer, s.get("provider_nit") or issuer) if n}
+        if provider not in authorized:
+            return "401", []
+        mode = hab.mode_of_software(s, software)
+        if mode is None:
+            return "303", []
+        if issuer and account != issuer:
+            return "301", []
+        kind = {"invoice": "invoice", "support": "support"}.get(mode)       # la nómina no lleva numeración autorizada
+        mine = [r for r in ranges if r["kind"] == kind and r["environment"] == env]
+        if not mine:
+            return "301", []
+        associated = [r for r in mine if r["associated"] or env == "2"]     # solo en producción hay que asociar el prefijo
+        return ("100", associated) if associated else ("302", [])
+
+    def get_numbering_range(self, node, env: str = "2") -> bytes:
+        code, ranges = self._numbering_ranges(node, env)
         items = ""
-        for r in self.store.ranges():
+        for r in ranges:
             key = r.get("technical_key") or self.store.settings().get("technical_key", "")
             items += (
                 "<c:NumberRangeResponse>"
@@ -234,16 +295,16 @@ class DianService:
             '<GetNumberingRangeResponse xmlns="http://wcf.dian.colombia">'
             '<GetNumberingRangeResult xmlns:b="http://schemas.datacontract.org/2004/07/NumberRangeResponse" '
             'xmlns:c="http://schemas.datacontract.org/2004/07/NumberRangeResponse">'
-            "<b:OperationCode>100</b:OperationCode>"
-            f"<b:OperationDescription>{escape(TAG)} Consulta simulada</b:OperationDescription>"
+            f"<b:OperationCode>{code}</b:OperationCode>"
+            f"<b:OperationDescription>{escape(TAG)} {escape(self.NUMBERING_MESSAGES[code])}</b:OperationDescription>"
             f"<b:ResponseList>{items}</b:ResponseList></GetNumberingRangeResult></GetNumberingRangeResponse>")
 
-    def send_event(self, node) -> bytes:
+    def send_event(self, node, env: str = "2") -> bytes:
         content = _val(node, "contentFile")
         docs = unzip_documents(content)
         if not docs:
             raise ValueError("el zip no contiene ningún XML")
-        doc = self.p.process(docs[0][1], file_name=docs[0][0], zip_key="", test_set_id="", via="SendEventUpdateStatus")
+        doc = self.p.process(docs[0][1], file_name=docs[0][0], zip_key="", test_set_id="", via="SendEventUpdateStatus", env=env)
         return envelope(
             '<SendEventUpdateStatusResponse xmlns="http://wcf.dian.colombia">'
             '<SendEventUpdateStatusResult xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '

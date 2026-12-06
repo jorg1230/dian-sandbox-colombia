@@ -20,6 +20,15 @@ test certificate, XAdES signature + CUFE/CUDE/CUNE verification, and a rule pack
 | `SendBillSync` / `SendBillAsync` / `SendNominaSync` | Envío directo, para documentos sueltos |
 | `SendEventUpdateStatus` | Eventos RADIAN (acuse, reclamo, recibo, aceptación…) |
 | `GetNumberingRange` | Devuelve los rangos de numeración con su clave técnica |
+
+**Contraseña (opcional).** Con `SANDBOX_PASSWORD=...` la interfaz pide entrar y la API (`/api/*`) acepta la sesión o HTTP Basic (cualquier usuario y esa
+clave, por ejemplo `curl -u x:CLAVE .../api/credentials`). El servicio SOAP y `/health` quedan abiertos, porque el software contable no puede enviar una clave.
+Cinco intentos fallidos bloquean la dirección 10 minutos. Si se publica fuera del equipo, póngale TLS delante: sin él la clave viaja en claro.
+`SANDBOX_PUBLIC_URL` fija la URL que muestran la pantalla *Conectar* y `/api/credentials` (útil detrás de un proxy o de Docker) y
+`SANDBOX_BEHIND_PROXY=1` toma la dirección y el esquema reales del proxy.
+
+Con la **habilitación estricta** (por omisión) el simulador exige un software por modo, su set de pruebas, el estado «habilitado» antes de producción y
+numeración autorizada y asociada: ver [docs/HABILITACION.md](docs/HABILITACION.md). Hay un segundo servicio en `/prod/WcfDianCustomerServices.svc`.
 | `?wsdl` | WSDL simplificado para generar clientes |
 
 **Documentos:** factura electrónica, nota crédito, nota débito, documento soporte, nómina electrónica (individual y de ajuste) y eventos RADIAN.

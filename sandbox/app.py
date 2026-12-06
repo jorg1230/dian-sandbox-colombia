@@ -11,6 +11,8 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from lxml import etree
 
 from . import BANNER, TAG, __version__
+from . import auth
+from . import habilitacion as hab
 from .creds import issuer_vat
 from .pki import generate_p12
 from .processor import Processor
@@ -18,7 +20,11 @@ from .soap import DianService, build_wsdl
 from .store import Store
 from .ubl import EVENT_CODES, KIND_LABELS
 
-SOAP_PATH = "/WcfDianCustomerServices.svc"
+SOAP_PATH = "/WcfDianCustomerServices.svc"                 # servicio de habilitación (ambiente 2)
+SOAP_PATH_PROD = "/prod" + SOAP_PATH                        # servicio de producción (ambiente 1)
+# Casillas de la pantalla Configuración: las que el formulario no envía se guardan apagadas, así que todas deben mostrarse allí.
+SETTINGS_FLAGS = ("verify_signature", "verify_cufe", "verify_totals", "allow_external_references",
+                  "require_environment_2", "dian_filter", "strict_habilitation")
 
 
 import re as _re
@@ -41,7 +47,15 @@ def create_app(data_dir: str | None = None) -> Flask:
     if data_dir != ":memory:":
         os.makedirs(data_dir, exist_ok=True)
     app = Flask(__name__)
+    if os.environ.get("SANDBOX_BEHIND_PROXY") == "1":       # detrás de un proxy propio (TLS): la dirección y el esquema reales
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
     app.secret_key = os.environ.get("SANDBOX_SECRET", "sandbox-solo-desarrollo")
+    auth.register(app)
+    public_url = os.environ.get("SANDBOX_PUBLIC_URL", "").rstrip("/")     # URL que debe usar el software (p. ej. la interna de Docker)
+
+    def base_url() -> str:
+        return public_url or request.host_url.rstrip("/")
     app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
     store = Store(os.path.join(data_dir, "sandbox.db") if data_dir != ":memory:" else ":memory:")
     processor = Processor(store)
@@ -51,7 +65,10 @@ def create_app(data_dir: str | None = None) -> Flask:
     @app.context_processor
     def inject():
         return {"BANNER": BANNER, "TAG": TAG, "VERSION": __version__, "KIND_LABELS": KIND_LABELS,
-                "soap_url": request.host_url.rstrip("/") + SOAP_PATH}
+                "soap_url": base_url() + SOAP_PATH,
+                "soap_url_prod": base_url() + SOAP_PATH_PROD,
+                "MODES": hab.MODES, "MODE_LABELS": hab.MODE_LABELS, "RANGE_KINDS": hab.RANGE_KINDS,
+                "ENV_LABELS": hab.ENV_LABELS}
 
     @app.after_request
     def mark(resp):
@@ -59,17 +76,22 @@ def create_app(data_dir: str | None = None) -> Flask:
         return resp
 
     # -------------------------------------------------------------------- SOAP
-    @app.route(SOAP_PATH, methods=["GET", "POST"])
-    def soap():
-        if request.method == "GET":
-            if "wsdl" in request.args:
-                store.log_op("WSDL")
-                return Response(build_wsdl(request.host_url.rstrip("/") + SOAP_PATH),
-                                mimetype="text/xml; charset=utf-8")
-            return Response(f"{TAG} Servicio SOAP simulado de la DIAN. Agrega ?wsdl para ver el contrato.\n",
-                            mimetype="text/plain; charset=utf-8")
-        body, status = service.handle(request.get_data(), request.headers.get("SOAPAction", ""))
-        return Response(body, status=status, mimetype="application/soap+xml; charset=utf-8")
+    def soap_view(env):
+        path = SOAP_PATH if env == "2" else SOAP_PATH_PROD
+
+        def view():
+            if request.method == "GET":
+                if "wsdl" in request.args:
+                    store.log_op("WSDL")
+                    return Response(build_wsdl(request.host_url.rstrip("/") + path), mimetype="text/xml; charset=utf-8")
+                return Response(f"{TAG} Servicio SOAP simulado de la DIAN ({hab.ENV_LABELS[env]}). "
+                                "Agrega ?wsdl para ver el contrato.\n", mimetype="text/plain; charset=utf-8")
+            body, status = service.handle(request.get_data(), request.headers.get("SOAPAction", ""), env)
+            return Response(body, status=status, mimetype="application/soap+xml; charset=utf-8")
+        return view
+
+    app.add_url_rule(SOAP_PATH, "soap", soap_view("2"), methods=["GET", "POST"])
+    app.add_url_rule(SOAP_PATH_PROD, "soap_prod", soap_view("1"), methods=["GET", "POST"])
 
     # ---------------------------------------------------------------------- UI
     @app.route("/")
@@ -145,7 +167,8 @@ def create_app(data_dir: str | None = None) -> Flask:
     @app.route("/connect")
     def connect():
         s = store.settings()
-        return render_template("connect.html", s=s, vat=issuer_vat(s), ranges=store.ranges())
+        return render_template("connect.html", s=s, vat=issuer_vat(s), ranges=store.ranges(), progress=processor.set_progress(),
+                               creds=hab.creds)
 
     @app.route("/connect/certificate.p12")
     def certificate():
@@ -165,32 +188,63 @@ def create_app(data_dir: str | None = None) -> Flask:
     def settings():
         if request.method == "POST":
             f = request.form
-            values = {k: f[k].strip() for k in (
-                "software_id", "software_pin", "test_set_id", "technical_key", "issuer_nit", "issuer_name",
-                "cert_password", "need_invoices", "need_credit_notes", "need_debit_notes", "need_payrolls", "uvt_value",
-                "max_age_days") if k in f}
-            for flag in ("verify_signature", "verify_cufe", "verify_totals", "allow_external_references",
-                         "require_environment_2", "dian_filter"):
-                values[flag] = "1" if f.get(flag) else "0"
-            store.set_settings(values)
             ranges = []
-            for i in range(0, 20):
+            for i in range(0, 40):
                 if f.get(f"r_prefix_{i}") is None:
                     break
                 if f.get(f"r_prefix_{i}", "").strip() or f.get(f"r_from_{i}", "").strip():
-                    ranges.append({"resolution": f.get(f"r_resolution_{i}", ""), "prefix": f.get(f"r_prefix_{i}", ""),
+                    ranges.append({"kind": f.get(f"r_kind_{i}", "invoice"), "environment": f.get(f"r_env_{i}", "2"),
+                                   "associated": 1 if f.get(f"r_assoc_{i}") else 0,
+                                   "resolution": f.get(f"r_resolution_{i}", "").strip(), "prefix": f.get(f"r_prefix_{i}", "").strip(),
                                    "from_number": f.get(f"r_from_{i}") or 0, "to_number": f.get(f"r_to_{i}") or 0,
                                    "valid_from": f.get(f"r_vfrom_{i}", ""), "valid_to": f.get(f"r_vto_{i}", ""),
-                                   "technical_key": f.get(f"r_key_{i}", "")})
+                                   "technical_key": f.get(f"r_key_{i}", "").strip()})
+            mode_of_range = lambda kind: "invoice" if kind == "invoice" else "support"      # noqa: E731
+            problems = [f"Rango {r['prefix'] or i + 1}: {e}" for i, r in enumerate(ranges)
+                        for e in hab.range_errors(r, lambda kind: processor.habilitado(mode_of_range(kind)))]
+            if problems:                      # nada se guarda hasta que los rangos sean válidos
+                for e in problems:
+                    flash(e)
+                return redirect(url_for("settings"))
+            values = {k: f[k].strip() for k in (
+                "software_id", "software_pin", "test_set_id", "technical_key", "issuer_nit", "issuer_name", "provider_nit",
+                "cert_password", "uvt_value", "max_age_days",
+                "support_software_id", "support_software_pin", "support_test_set_id",
+                "payroll_software_id", "payroll_software_pin", "payroll_test_set_id",
+                "need_invoices", "need_credit_notes", "need_debit_notes", "need_support_documents", "need_support_adjustments",
+                "need_payrolls", "need_payroll_adjustments") if k in f}
+            for flag in SETTINGS_FLAGS:
+                values[flag] = "1" if f.get(flag) else "0"
+            store.set_settings(values)
             store.replace_ranges(ranges)
             cert = os.path.join(data_dir, "sandbox_cert.p12")
             if data_dir != ":memory:" and os.path.exists(cert):
                 os.remove(cert)  # se regenera con el nuevo NIT/contraseña
             flash("Configuración guardada.")
             return redirect(url_for("settings"))
-        rngs = store.ranges() + [{"resolution": "", "prefix": "", "from_number": "", "to_number": "",
-                                  "valid_from": "", "valid_to": "", "technical_key": ""}]
-        return render_template("settings.html", s=store.settings(), ranges=rngs)
+        rngs = store.ranges() + [{"kind": "invoice", "environment": "2", "associated": 1, "resolution": "", "prefix": "",
+                                  "from_number": "", "to_number": "", "valid_from": "", "valid_to": "", "technical_key": ""}]
+        return render_template("settings.html", s=store.settings(), ranges=rngs, progress=processor.set_progress())
+
+    @app.route("/ranges/request", methods=["POST"])
+    def ranges_request():
+        f = request.form
+        rng, errors = processor.request_production_range(f.get("kind", "invoice"), f.get("prefix", ""), f.get("from_number"),
+                                                         f.get("to_number"))
+        for e in errors:
+            flash(e)
+        if rng:
+            flash(f"Numeración autorizada: resolución {rng['resolution']}, prefijo {rng['prefix']}. Falta asociar el prefijo al software.")
+        return redirect(url_for("settings"))
+
+    @app.route("/ranges/<int:range_id>/associate", methods=["POST"])
+    def ranges_associate(range_id):
+        errors = processor.associate_range(range_id)
+        for e in errors:
+            flash(e)
+        if not errors:
+            flash("Prefijo asociado al software: ya se puede usar en producción.")
+        return redirect(url_for("settings"))
 
     @app.route("/settings/align-samples", methods=["POST"])
     def align_samples():
@@ -215,19 +269,42 @@ def create_app(data_dir: str | None = None) -> Flask:
     @app.route("/api/credentials")
     def api_credentials():
         s = store.settings()
+        software = {m: dict(zip(("software_id", "software_pin", "test_set_id"), hab.creds(s, m)), label=hab.MODE_LABELS[m])
+                    for m in hab.MODES}
         return jsonify({
             "aviso": TAG + " credenciales ficticias generadas por el simulador",
-            "soap_url": request.host_url.rstrip("/") + SOAP_PATH,
-            "wsdl_url": request.host_url.rstrip("/") + SOAP_PATH + "?wsdl",
+            "soap_url": base_url() + SOAP_PATH,
+            "soap_url_production": base_url() + SOAP_PATH_PROD,
+            "wsdl_url": base_url() + SOAP_PATH + "?wsdl",
+            "strict_habilitation": hab.is_strict(s),
+            "software": software,
+            "habilitation": {m: {"state": p["state"], "habilitated_at": p["habilitated_at"]}
+                             for m, p in processor.set_progress()["modes"].items()},
             "issuer_nit": s["issuer_nit"], "issuer_dv": issuer_vat(s).split("-")[-1],
             "issuer_name": s["issuer_name"], "software_id": s["software_id"], "software_pin": s["software_pin"],
             "test_set_id": s["test_set_id"], "technical_key": s["technical_key"],
             "numbering_ranges": store.ranges(),
-            "certificate_url": request.host_url.rstrip("/") + "/connect/certificate.p12",
+            "certificate_url": base_url() + "/connect/certificate.p12",
             "certificate_password": s["cert_password"],
             "test_set_requirements": {"invoices": s["need_invoices"], "credit_notes": s["need_credit_notes"],
-                                      "debit_notes": s["need_debit_notes"]},
+                                      "debit_notes": s["need_debit_notes"], "support_documents": s["need_support_documents"],
+                                      "support_adjustments": s["need_support_adjustments"], "payrolls": s["need_payrolls"],
+                                      "payroll_adjustments": s["need_payroll_adjustments"]},
         })
+
+    @app.route("/api/ranges/request", methods=["POST"])
+    def api_ranges_request():
+        body = request.get_json(silent=True) or {}
+        rng, errors = processor.request_production_range(body.get("kind", "invoice"), body.get("prefix", ""),
+                                                         body.get("from_number"), body.get("to_number"))
+        if errors:
+            return jsonify({"errors": errors}), 400
+        return jsonify(rng), 201
+
+    @app.route("/api/ranges/<int:range_id>/associate", methods=["POST"])
+    def api_ranges_associate(range_id):
+        errors = processor.associate_range(range_id)
+        return (jsonify({"errors": errors}), 400) if errors else jsonify({"ok": True, "range": store.range(range_id)})
 
     @app.route("/api/documents")
     def api_documents():
@@ -252,6 +329,8 @@ def main():
     host = os.environ.get("SANDBOX_HOST", "127.0.0.1")
     port = int(os.environ.get("SANDBOX_PORT", "8099"))
     app = create_app()
+    if host not in ("127.0.0.1", "localhost", "::1") and not app.config["SANDBOX_AUTH"]:
+        print("\n  AVISO: escucha fuera de este equipo sin contraseña. Defina SANDBOX_PASSWORD para proteger la interfaz y la API.")
     print(f"\n  {BANNER}\n  Servicio SOAP: http://{host}:{port}{SOAP_PATH}\n  Interfaz:      http://{host}:{port}/\n")
     app.run(host=host, port=port, debug=False, threaded=True)
 

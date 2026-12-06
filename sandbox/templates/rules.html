@@ -25,7 +25,10 @@ la fuente de verdad es la normativa vigente de la DIAN.</p>
   <tr><td class="mono">SBX-TOT-001</td><td>La suma de las líneas no coincide con el total.</td></tr>
   <tr><td class="mono">SBX-NC-001 · REF-001/002</td><td>Nota sin concepto de corrección o sin documento referenciado (que debe existir y estar aceptado).</td></tr>
   <tr><td class="mono">SBX-DUP-001</td><td>Número ya aceptado antes.</td></tr>
-  <tr><td class="mono">SBX-ENV-001 · DATE-001/002</td><td>Ambiente distinto de 2 (habilitación) o fecha inválida/futura.</td></tr>
+  <tr><td class="mono">SBX-ENV-001 · DATE-001/002</td><td>Ambiente del documento distinto del servicio al que llegó (2 habilitación, 1 producción; sin habilitación estricta, siempre 2) o fecha inválida/futura.</td></tr>
+  <tr><td class="mono">SBX-HAB-001</td><td>Nómina enviada al set de pruebas sin tener habilitada la facturación electrónica.</td></tr>
+  <tr><td class="mono">SBX-HAB-002</td><td>Documento a producción de un modo (facturación, documento soporte, nómina) que aún no está habilitado.</td></tr>
+  <tr><td class="mono">SBX-NUM-001 · NUM-003</td><td>Sin numeración autorizada del tipo y ambiente del documento, o prefijo autorizado en producción pero no asociado al software.</td></tr>
   <tr><td class="mono">SBX-EVT-001…003</td><td>Eventos RADIAN: código desconocido o factura referenciada inexistente.</td></tr>
 </table>
 {% endblock %}

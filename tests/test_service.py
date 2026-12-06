@@ -56,7 +56,8 @@ def test_full_test_set_flow_with_samples(client, store):
         assert val(resp[0], "IsValid") == "true"
         assert val(resp[0], "XmlDocumentKey") == uuid_of(kind)
         assert "SANDBOX NO OFICIAL" in val(resp[0], "StatusMessage")
-    assert client.get("/api/progress").get_json()["complete"] is True
+    invoice_mode = client.get("/api/progress").get_json()["modes"]["invoice"]
+    assert invoice_mode["complete"] is True and invoice_mode["state"] == "habilitado"
 
 
 def test_default_progress_needs_two_notes(client):
@@ -65,7 +66,8 @@ def test_default_progress_needs_two_notes(client):
     send_set(client, "debit_note")
     progress = client.get("/api/progress").get_json()
     assert progress["complete"] is False
-    assert {r["kind"]: (r["have"], r["need"]) for r in progress["rows"]} == {
+    assert progress["modes"]["invoice"]["state"] == "en_pruebas"
+    assert {r["kind"]: (r["have"], r["need"]) for r in progress["rows"] if r["mode"] == "invoice"} == {
         "invoice": (1, 1), "credit_note": (1, 2), "debit_note": (1, 2)}
 
 
@@ -148,7 +150,8 @@ def test_get_status_zip_unknown(client):
 
 
 def test_numbering_range(client):
-    r, root = post(client, "GetNumberingRange", accountCode=META["issuer_nit"], accountCodeT="x", softwareCode="y")
+    r, root = post(client, "GetNumberingRange", accountCode=META["issuer_nit"], accountCodeT=META["issuer_nit"],
+                   softwareCode=META["software_id"])
     assert val(root, "OperationCode") == "100"
     assert val(root, "Prefix") == "SETP"
     assert val(root, "FromNumber") == "990000000"
@@ -218,7 +221,8 @@ def test_random_credentials_when_not_fixed(monkeypatch, tmp_path):
 
 
 def test_payroll_through_soap_and_progress(client, store):
-    store.set_settings({"need_payrolls": "1", "need_invoices": "0", "need_credit_notes": "0", "need_debit_notes": "0"})
+    store.set_settings({"need_payrolls": "1", "need_payroll_adjustments": "0", "need_invoices": "0", "need_credit_notes": "0",
+                        "need_debit_notes": "0", "need_support_documents": "0", "hab_invoice": "2026-01-01T00:00:00+00:00"})
     name, xml = sample("payroll")
     r, root = post(client, "SendTestSetAsync", fileName="n.zip", contentFile=zip_b64(name, xml), testSetId=TEST_SET)
     resp = status(client, zip_key_of(root))[0]
@@ -226,9 +230,11 @@ def test_payroll_through_soap_and_progress(client, store):
     assert val(resp, "XmlDocumentKey") == ubl.parse(xml)[0].uuid
     progress = client.get("/api/progress").get_json()
     assert progress["complete"] and progress["rows"][-1]["kind"] == "payroll"
+    assert progress["modes"]["payroll"]["state"] == "habilitado"
 
 
-def test_payroll_duplicate_and_tampering(client):
+def test_payroll_duplicate_and_tampering(client, store):
+    store.set_settings({"hab_invoice": "2026-01-01T00:00:00+00:00"})        # la nómina exige la facturación habilitada
     name, xml = sample("payroll")
     r, root = post(client, "SendTestSetAsync", fileName="n.zip", contentFile=zip_b64(name, xml), testSetId=TEST_SET)
     r, root = post(client, "SendTestSetAsync", fileName="n.zip", contentFile=zip_b64(name, xml), testSetId=TEST_SET)

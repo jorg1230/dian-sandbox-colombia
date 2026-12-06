@@ -39,7 +39,7 @@ a { color:var(--brand); }
 @media (prefers-color-scheme: dark) { .btn, button { color:#12151c; } }
 .btn.sec, button.sec { background:var(--bg); color:var(--ink); border:1px solid var(--line); }
 .btn.danger, button.danger { background:var(--bad); color:#fff; }
-input[type=text], input[type=number], input[type=date], input[type=file], select { width:100%; padding:7px 10px; border-radius:8px;
+input[type=text], input[type=password], input[type=number], input[type=date], input[type=file], select { width:100%; padding:7px 10px; border-radius:8px;
     border:1px solid var(--line); background:var(--card); color:var(--ink); font:inherit; }
 label { display:block; font-weight:600; margin:10px 0 3px; } .row { display:grid; gap:12px; grid-template-columns:repeat(auto-fit, minmax(240px,1fr)); }
 .flash { background:var(--okbg); color:var(--ok); border-radius:10px; padding:10px 14px; margin-bottom:14px; }

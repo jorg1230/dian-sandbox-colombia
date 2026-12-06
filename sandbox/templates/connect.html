@@ -6,30 +6,44 @@
 <p class="sub">Estos son los mismos datos que pide la DIAN al habilitarte, pero los genera el simulador (ficticios y aleatorios en cada instalación).</p>
 <div class="notice">Solo sirven contra este simulador. No uses datos reales aquí y no esperes que la DIAN los reconozca.</div>
 
-<h2>1 · Servicio</h2>
+<h2>1 · Servicios</h2>
 <div class="card"><dl class="kv">
-  <dt>URL del servicio SOAP</dt><dd>{{ copy(soap_url) }}</dd>
-  <dt>WSDL</dt><dd>{{ copy(soap_url ~ '?wsdl') }}</dd>
-</dl></div>
+  <dt>Habilitación (ambiente 2)</dt><dd>{{ copy(soap_url) }}</dd>
+  <dt>WSDL de habilitación</dt><dd>{{ copy(soap_url ~ '?wsdl') }}</dd>
+  <dt>Producción (ambiente 1)</dt><dd>{{ copy(soap_url_prod) }}</dd>
+  <dt>WSDL de producción</dt><dd>{{ copy(soap_url_prod ~ '?wsdl') }}</dd>
+</dl>
+<p class="muted">A producción solo envían los modos habilitados y con numeración autorizada y asociada. <code>SendTestSetAsync</code> solo existe en habilitación.</p></div>
 
-<h2>2 · Datos del emisor y del software</h2>
+<h2>2 · Emisor</h2>
 <div class="card"><dl class="kv">
   <dt>NIT del emisor</dt><dd>{{ copy(vat) }}</dd>
   <dt>Razón social</dt><dd>{{ copy(s.issuer_name) }}</dd>
-  <dt>Software ID</dt><dd>{{ copy(s.software_id) }}</dd>
-  <dt>PIN del software</dt><dd>{{ copy(s.software_pin) }}</dd>
-  <dt>TestSetId</dt><dd>{{ copy(s.test_set_id) }}</dd>
-  <dt>Clave técnica (rango)</dt><dd>{{ copy(s.technical_key) }}</dd>
+  <dt>Clave técnica por defecto</dt><dd>{{ copy(s.technical_key) }}</dd>
 </dl></div>
 
-<h2>3 · Resolución de numeración</h2>
-<table>
-  <tr><th>Resolución</th><th>Prefijo</th><th>Desde</th><th>Hasta</th><th>Vigencia</th></tr>
-  {% for r in ranges %}<tr><td class="mono">{{ r.resolution }}</td><td class="mono">{{ r.prefix }}</td><td>{{ r.from_number }}</td>
-    <td>{{ r.to_number }}</td><td>{{ r.valid_from }} a {{ r.valid_to }}</td></tr>{% endfor %}
-</table>
+<h2>3 · Software por modo de operación</h2>
+{% for m in MODES %}{% set pm = progress.modes[m] %}{% set c = creds(s, m) %}
+<div class="card"><h3 style="margin-top:0">{{ pm.label }}
+  {% if pm.state == 'habilitado' %}<span class="badge ok">HABILITADO</span>{% elif pm.state == 'en_pruebas' %}<span class="badge warn">EN PRUEBAS</span>{% else %}<span class="badge info">REGISTRADO</span>{% endif %}</h3>
+<dl class="kv">
+  <dt>Software ID</dt><dd>{{ copy(c[0]) }}</dd>
+  <dt>PIN del software</dt><dd>{{ copy(c[1]) }}</dd>
+  <dt>TestSetId</dt><dd>{{ copy(c[2]) }}</dd>
+</dl></div>
+{% endfor %}
 
-<h2>4 · Certificado de firma (de prueba)</h2>
+<h2>4 · Numeración autorizada</h2>
+<table>
+  <tr><th>Ambiente</th><th>Tipo</th><th>Resolución</th><th>Prefijo</th><th>Desde</th><th>Hasta</th><th>Vigencia</th><th>Asociado</th></tr>
+  {% for r in ranges %}<tr><td>{{ ENV_LABELS.get(r.environment, r.environment) }}</td><td>{{ RANGE_KINDS.get(r.kind, r.kind) }}</td>
+    <td class="mono">{{ r.resolution }}</td><td class="mono">{{ r.prefix }}</td><td>{{ r.from_number }}</td>
+    <td>{{ r.to_number }}</td><td>{{ r.valid_from }} a {{ r.valid_to }}</td>
+    <td>{% if r.associated %}<span class="badge ok">Sí</span>{% else %}<span class="badge warn">No</span>{% endif %}</td></tr>{% endfor %}
+</table>
+<p class="muted">La numeración de producción se solicita y se asocia al software en <a href="{{ url_for('settings') }}">Configuración</a>.</p>
+
+<h2>5 · Certificado de firma (de prueba)</h2>
 <div class="card">
   <p>Certificado <code>.p12</code> autofirmado, solo para firmar contra este simulador.</p>
   <dl class="kv"><dt>Contraseña</dt><dd>{{ copy(s.cert_password) }}</dd></dl>

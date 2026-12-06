@@ -224,8 +224,12 @@ def _sum_money(section) -> Decimal:
 
 def validate_payroll(p: Parsed, root) -> list[Finding]:
     out: list[Finding] = []
+    # El ajuste del anexo técnico lleva su contenido dentro de «Reemplazar» o «Eliminar»; si no, todo cuelga de la raíz.
+    base = next((f"/*/*[local-name()='{n}']" for n in ("Reemplazar", "Eliminar") if root.xpath(f"/*/*[local-name()='{n}']")), "/*")
+    deleting = base.endswith("'Eliminar']")                     # «Eliminar» solo identifica el documento que se retira
+
     def one(local):
-        r = root.xpath(f"/*/*[local-name()='{local}']")
+        r = root.xpath(f"{base}/*[local-name()='{local}']")
         return r[0] if r else None
 
     dev, ded, total = one("DevengadosTotal"), one("DeduccionesTotal"), one("ComprobanteTotal")
@@ -234,6 +238,22 @@ def validate_payroll(p: Parsed, root) -> list[Finding]:
     d_tot = money((total.text if total is not None else "0") or "0")
     if d_dev - d_ded != d_tot:
         out.append(_f("SBX-NOM-003", f"{d_dev} − {d_ded} = {d_dev - d_ded}, pero ComprobanteTotal es {d_tot}."))
+    if not deleting:
+        out += _payroll_content(p, root, base, one, d_dev, d_ded)
+    expected_type = {"payroll": "102", "payroll_adjustment": "103"}[p.kind]
+    if p.type_code != expected_type:
+        out.append(_f("SBX-NOM-009", f"TipoXML '{p.type_code}' no corresponde a este documento (esperado {expected_type})."))
+    if p.kind == "payroll_adjustment" and not root.xpath(
+            f"{base}/*[local-name()='ReemplazandoPredecesor' or local-name()='EliminandoPredecesor']"):
+        out.append(_f("SBX-NOM-009", "El ajuste no referencia al documento que reemplaza o elimina."))
+    if p.issue_time and not p.issue_time.endswith("-05:00"):
+        out.append(_f("SBX-NOM-010"))
+    return out
+
+
+def _payroll_content(p: Parsed, root, base: str, one, d_dev, d_ded) -> list[Finding]:
+    """Reglas del contenido de una nómina (individual o ajuste que reemplaza): sumas, periodo, trabajador, básico, deducciones."""
+    out: list[Finding] = []
     sum_dev = _sum_money(one("Devengados"))
     sum_ded = _sum_money(one("Deducciones"))
     if abs(sum_dev - d_dev) > Decimal("1.00") or abs(sum_ded - d_ded) > Decimal("1.00"):
@@ -250,18 +270,11 @@ def validate_payroll(p: Parsed, root) -> list[Finding]:
     if worker is None or not all(worker.get(k) for k in ("TipoDocumento", "NumeroDocumento", "PrimerApellido", "PrimerNombre")) \
             or worker.get("TipoDocumento") not in {"11", "12", "13", "21", "22", "31", "41", "42", "47", "50", "91"}:
         out.append(_f("SBX-NOM-006"))
-    basic = root.xpath("/*/*[local-name()='Devengados']/*[local-name()='Basico']")
+    basic = root.xpath(f"{base}/*[local-name()='Devengados']/*[local-name()='Basico']")
     if not basic or money(basic[0].get("SueldoTrabajado", "0")) <= 0:
         out.append(_f("SBX-NOM-007"))
     if p.kind == "payroll":
-        if not root.xpath("/*/*[local-name()='Deducciones']/*[local-name()='Salud']") or \
-                not root.xpath("/*/*[local-name()='Deducciones']/*[local-name()='FondoPension']"):
+        if not root.xpath(f"{base}/*[local-name()='Deducciones']/*[local-name()='Salud']") or \
+                not root.xpath(f"{base}/*[local-name()='Deducciones']/*[local-name()='FondoPension']"):
             out.append(_f("SBX-NOM-008"))
-    expected_type = {"payroll": "102", "payroll_adjustment": "103"}[p.kind]
-    if p.type_code != expected_type:
-        out.append(_f("SBX-NOM-009", f"TipoXML '{p.type_code}' no corresponde a este documento (esperado {expected_type})."))
-    if p.kind == "payroll_adjustment" and not root.xpath("/*/*[local-name()='ReemplazandoPredecesor' or local-name()='EliminandoPredecesor']"):
-        out.append(_f("SBX-NOM-009", "El ajuste no referencia al documento que reemplaza o elimina."))
-    if p.issue_time and not p.issue_time.endswith("-05:00"):
-        out.append(_f("SBX-NOM-010"))
     return out

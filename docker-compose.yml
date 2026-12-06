@@ -3,6 +3,8 @@ services:
     build: .
     ports:
       - "127.0.0.1:8099:8099"   # solo accesible desde tu equipo
+    environment:
+      SANDBOX_PASSWORD: ${SANDBOX_PASSWORD:-}   # opcional: con valor, la interfaz y la API piden contraseña (el SOAP queda abierto)
     volumes:
       - sandbox-data:/data
 volumes:
