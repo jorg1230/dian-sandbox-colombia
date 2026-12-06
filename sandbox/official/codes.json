@@ -1,0 +1,68 @@
+{
+ "13.1.1 Ambiente de Destino del Documento": {
+  "1": "Producción",
+  "2": "Prueba"
+ },
+ "13.2.2 Algoritmo de CUFE": {
+  "CUFE-SHA384": "Algoritmo de CUFE"
+ },
+ "13.2.3 Algoritmo de CUDE": {
+  "CUDE-SHA384": "Algoritmo de CUDE"
+ },
+ "13.1.5.1 Tipos de operación": {
+  "10": "Estándar",
+  "09": "AIU",
+  "11": "Mandatos",
+  "12": "Transporte"
+ },
+ "13.5.1 Registro Transporte": {
+  "0": "Servicio adicional",
+  "1": "Remesa de transporte registrada en el RNDC"
+ },
+ "18.2 Unidades de la remesa de transporte": {
+  "KGM": "Kilogramos",
+  "GLL": "Galones"
+ },
+ "_meta": {
+  "fuente": "Anexo Técnico de Factura Electrónica de Venta 1.9 (Resolución 000165 de 2023), solo lo escrito en el PDF",
+  "parciales": [
+   "13.1.5.1 Tipos de operación",
+   "18.2 Unidades de la remesa de transporte"
+  ],
+  "ausentes": {
+   "13.1.1": "Ambiente de Destino del Documento cbc ProfileExecutionID y cbc UUID @schemeID",
+   "13.1.3": "Tipo de Documento",
+   "13.1.5.1": "Tipos de operación",
+   "13.1.5.1.1": "Tipos de operación Salud",
+   "13.1.5.2": "Documento CreditNote – Nota Crédito",
+   "13.1.5.3": "Documento DebitNote – Nota Débito",
+   "13.1.6": "Tipos Eventos",
+   "13.2.1": "Documento de identificación (Tipo de Identificador Fiscal)",
+   "13.2.2": "Tributos",
+   "13.2.3": "Tipo de organización jurídica (Personas Natural y Juridica) cbc AdditionalAccountID",
+   "13.2.4": "Concepto de Corrección para Notas crédito cac DiscrepancyResponse cbc ResponseCode",
+   "13.2.5": "Concepto de Corrección para Notas débito cac DiscrepancyResponsecbc ResponseCode",
+   "13.2.6.1": "Responsabilidades fiscales",
+   "13.2.6.2": "Para el grupo PartyTaxScheme",
+   "13.3.1": "Eventos de un Documento Electrónico",
+   "13.3.2": "Lenguaje (ISO 639) @languageID",
+   "13.3.3": "Moneda (ISO 4217) @currencyID1",
+   "13.3.4.1": "Formas de Pago cbc PaymentMeans ID",
+   "13.3.4.2": "Medios de Pago PaymentMeansCode",
+   "13.3.5": "Productos @schemeID, @schemeName, @schemeAgencyID",
+   "13.3.6": "Unidades de Cantidad @unitCode",
+   "13.3.7": "Condiciones de entrega (INCOTERMS)-LossRiskResponsibilityCode",
+   "13.3.9": "Códigos de descuento y recargos",
+   "13.3.10": "Lista de códigos para precios de referencia",
+   "13.3.11": "Tablas de tarifas por Impuesto",
+   "13.3.12": "Concepto de Reclamo @listID",
+   "13.3.13": "Mandatos @schemeID",
+   "13.4.1": "Países (ISO 3166-1) IdentificationCode",
+   "13.4.2": "Departamentos ISO 3166-2CO CountrySubentity, CountrySubentityCode",
+   "13.4.3": "Municipios-CityName",
+   "13.5.1": "Registro Transporte @schemeID",
+   "13.5.2": "Remesa Transporte",
+   "13.5.3": "Mandatos Profesional de cambios"
+  }
+ }
+}

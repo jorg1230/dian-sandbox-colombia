@@ -556,6 +556,13 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
             findings.append(Finding(
                 "SBX-SW-002", "El SoftwareSecurityCode no corresponde a SoftwareID + PIN + número del documento."))
 
+    # Reglas oficiales de contenido: factura y notas (anexo 1.9) o documento soporte y su ajuste (anexo 1.1)
+    if flag("official_rules"):
+        from .official import invoice as official_invoice, support as official_support
+        module = official_support if p.kind in ("support_document", "support_adjustment") else official_invoice
+        findings += module.check(p, root, {**s, "technical_key": _range_key(p, ctx, strict, env), "software_pin": sw_pin,
+                                           "environment": p.environment})
+
     # CUFE / CUDE
     if flag("verify_cufe"):
         range_key = _range_key(p, ctx, strict, env)
@@ -583,7 +590,7 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
 
     # Notas
     if p.kind in ("credit_note", "debit_note", "support_adjustment"):
-        if not p.discrepancy_code:
+        if not p.discrepancy_code and p.customization not in FREE_NOTE_OPERATIONS:    # el grupo es solo de las notas que corrigen un documento (CBF01/DBF01)
             findings.append(Finding("SBX-NC-001", "La nota no trae el concepto de corrección (DiscrepancyResponse)."))
         if not p.reference_number and not p.reference_uuid:
             if p.customization not in FREE_NOTE_OPERATIONS:              # la nota sin referencia (22 / 32) se admite
