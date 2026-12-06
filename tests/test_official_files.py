@@ -45,3 +45,8 @@ def test_sync_service_takes_one_document_per_zip(app, client, store):
                                                                     contentFile=_zip("a.xml", "b.xml")),
                        content_type="application/soap+xml").get_data(as_text=True)
     assert "SBX-ZIP-001" in body and "<b:IsValid>false</b:IsValid>" in body
+
+
+def test_responses_carry_the_wcf_action_header(client):
+    body = client.post("/WcfDianCustomerServices.svc", data=soap("GetStatus", trackId="x"), content_type="application/soap+xml").get_data(as_text=True)
+    assert "IWcfDianCustomerServices/GetStatusResponse</a:Action>" in body

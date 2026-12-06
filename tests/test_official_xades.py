@@ -150,3 +150,15 @@ def test_certificate_not_yet_valid_at_the_signing_time_is_rejected():
     root = load()
     node(root, SSP + "xades:SigningTime").text = "2100-01-01T00:00:00-05:00"
     assert {"ZD02", "DC24"} <= codes(root)
+
+
+def test_the_certificate_the_simulator_issues_comes_with_a_three_level_chain():
+    from cryptography.hazmat.primitives.serialization import pkcs12
+
+    from sandbox.pki import generate_p12
+    p12, _ = generate_p12("900000001", "Prueba", "x")
+    _key, leaf, extra = pkcs12.load_key_and_certificates(p12, b"x")
+    assert len(extra) == 2
+    sub = next(c for c in extra if c.subject == leaf.issuer)
+    root = next(c for c in extra if c.subject == sub.issuer)
+    assert root.subject == root.issuer

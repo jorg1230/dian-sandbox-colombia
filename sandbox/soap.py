@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -29,14 +30,19 @@ def _now_z() -> str:
 
 
 def envelope(body_xml: str) -> bytes:
-    """Sobre SOAP con los prefijos que usa la DIAN (s, o, u, b, c) para que los clientes lo lean igual."""
+    """Sobre SOAP con los prefijos que usa la DIAN (s, o, u, b, c) para que los clientes lo lean igual.
+
+    Como WCF, la respuesta de una operación lleva ``a:Action`` (WS-Addressing) con la acción de su mensaje de salida.
+    """
+    op = re.match(r"<(\w+Response)\b", body_xml)
+    action = (f'<a:Action s:mustUnderstand="1">{WCF_NS}/IWcfDianCustomerServices/{op[1]}</a:Action>' if op else "")
     return (
         '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" '
         'xmlns:a="http://www.w3.org/2005/08/addressing" '
         'xmlns:o="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd" '
         'xmlns:u="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">'
-        '<s:Header><o:Security><u:Timestamp><u:Created>%s</u:Created></u:Timestamp></o:Security></s:Header>'
-        "<s:Body>%s</s:Body></s:Envelope>" % (_now_z(), body_xml)
+        '<s:Header>%s<o:Security><u:Timestamp><u:Created>%s</u:Created></u:Timestamp></o:Security></s:Header>'
+        "<s:Body>%s</s:Body></s:Envelope>" % (action, _now_z(), body_xml)
     ).encode("utf-8")
 
 

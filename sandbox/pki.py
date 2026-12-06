@@ -1,6 +1,6 @@
 """Certificado de PRUEBA para firmar documentos contra el simulador.
 
-Genera una CA y un certificado hoja autofirmados, claramente marcados como de prueba, y los empaqueta como
+Genera una cadena raíz → subordinada → certificado hoja, todos autofirmados en origen, claramente marcados como de prueba, y los empaqueta como
 PKCS#12 (.p12) para cargarlos en el software que firma (por ejemplo el módulo de Odoo). Estos certificados
 NO sirven ante la DIAN real ni ante ninguna entidad certificadora.
 """
@@ -31,14 +31,23 @@ def _name(common_name: str, nit: str | None = None) -> x509.Name:
 def generate_p12(nit: str, subject_cn: str, password: str, days: int = 3650) -> tuple[bytes, dict]:
     """Devuelve (bytes del .p12, información del certificado)."""
     now = dt.datetime.now(dt.timezone.utc)
+    root_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    root_name = _name("CA RAIZ de pruebas SANDBOX (no oficial)")
+    root_cert = (
+        x509.CertificateBuilder().subject_name(root_name).issuer_name(root_name).public_key(root_key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=days))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=1), critical=True)
+        .sign(root_key, hashes.SHA256())
+    )
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    ca_name = _name("CA de pruebas SANDBOX (no es una entidad certificadora)")
+    ca_name = _name("CA SUBORDINADA de pruebas SANDBOX (no oficial)")
     ca_cert = (
-        x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
+        x509.CertificateBuilder().subject_name(ca_name).issuer_name(root_name).public_key(ca_key.public_key())
         .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=1))
         .not_valid_after(now + dt.timedelta(days=days))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-        .sign(ca_key, hashes.SHA256())
+        .sign(root_key, hashes.SHA256())
     )
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     cert = (
@@ -55,7 +64,7 @@ def generate_p12(nit: str, subject_cn: str, password: str, days: int = 3650) -> 
         .sign(ca_key, hashes.SHA256())
     )
     p12 = pkcs12.serialize_key_and_certificates(
-        name=b"sandbox-dian", key=key, cert=cert, cas=[ca_cert],
+        name=b"sandbox-dian", key=key, cert=cert, cas=[ca_cert, root_cert],
         encryption_algorithm=serialization.BestAvailableEncryption(password.encode("utf-8")))
     info = {
         "subject": cert.subject.rfc4514_string(),
