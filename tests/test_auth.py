@@ -51,7 +51,7 @@ def test_soap_and_health_stay_open(locked):
     assert locked.get("/prod/WcfDianCustomerServices.svc?wsdl").status_code == 200
     r = locked.post("/WcfDianCustomerServices.svc", data=soap("GetNumberingRange", accountCode="1", accountCodeT="1", softwareCode="x"),
                     headers={"Content-Type": "application/soap+xml"})
-    assert r.status_code == 200
+    assert r.status_code not in (302, 401)          # el SOAP no pide la contraseña de la pantalla (sin seguridad SOAP responde su propia falla, 500)
 
 
 def test_login_with_the_password_opens_the_session(locked):

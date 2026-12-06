@@ -49,6 +49,9 @@ def generate_p12(nit: str, subject_cn: str, password: str, days: int = 3650) -> 
                                      data_encipherment=False, key_agreement=False, key_cert_sign=False,
                                      crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.EMAIL_PROTECTION]), critical=False)
+        .add_extension(x509.CRLDistributionPoints([x509.DistributionPoint(
+            full_name=[x509.UniformResourceIdentifier("http://crl.sandbox.invalid/sandbox-ca.crl")], relative_name=None,
+            crl_issuer=None, reasons=None)]), critical=False)       # la DIAN rechaza certificados sin punto de CRL (ZC02/ZD03)
         .sign(ca_key, hashes.SHA256())
     )
     p12 = pkcs12.serialize_key_and_certificates(

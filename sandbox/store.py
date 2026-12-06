@@ -51,6 +51,9 @@ DEFAULT_SETTINGS = {
     "allow_external_references": "0",
     "require_environment_2": "1",
     "dian_filter": "1",
+    # Reglas oficiales del anexo técnico (esquema XSD, prefijos, nombres de archivo, estructura, certificado) y seguridad SOAP
+    "official_rules": "1",
+    "official_wss": "1",
     # UVT vigente (COP). Se usa para el tope de venta a consumidor final; ACTUALÍZALO cada año.
     "uvt_value": "49799",
     # Antigüedad máxima en días del documento (0 = sin límite)

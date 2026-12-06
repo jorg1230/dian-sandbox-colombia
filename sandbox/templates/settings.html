@@ -79,6 +79,8 @@
      ('verify_signature', 'Verificar la firma digital del XML'), ('verify_cufe', 'Recalcular y comparar CUFE/CUDE'),
      ('verify_totals', 'Verificar que los totales cuadren'), ('require_environment_2', 'Exigir ambiente 2 (habilitación)'),
      ('dian_filter', 'Aplicar el paquete de reglas «filtro DIAN» (partes, impuestos, pago, fechas, QR, moneda, notas, ítems)'),
+     ('official_rules', 'Reglas oficiales del anexo técnico de la DIAN: esquema XSD UBL 2.1, prefijos, nombre del archivo, estructura y certificado (los mensajes salen con el código oficial: «Regla: FAD06, Rechazo: …»)'),
+     ('official_wss', 'Exigir la seguridad SOAP de la DIAN: sobre SOAP 1.2, WS-Addressing, marca de tiempo y firma de wsa:To con el certificado'),
      ('allow_external_references', 'Permitir referencias a documentos que el simulador no conoce (notas y eventos)')] %}
   <label style="font-weight:400"><input type="checkbox" name="{{ key }}" {{ 'checked' if s[key] in ('1', 'true', 'on') }}> {{ label }}</label>
   {% endfor %}

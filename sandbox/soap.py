@@ -52,11 +52,18 @@ def _errors_xml(messages: list[str]) -> str:
     return "<b:ErrorMessage>" + "".join(f"<c:string>{escape(m)}</c:string>" for m in messages) + "</b:ErrorMessage>"
 
 
+def _line(f: dict) -> str:
+    """Una línea de ``ErrorMessage``. Las reglas oficiales se informan como la DIAN: «Regla: FAD06, Rechazo: …»."""
+    if f["code"].startswith("SBX-"):
+        return f"{f['code']}: {f['message']}"
+    return f"Regla: {f['code']}, {'Rechazo' if f['severity'] == 'error' else 'Notificación'}: {f['message']}"
+
+
 def dian_response_xml(doc: dict, wrapper: str = "b:DianResponse") -> str:
     """Bloque DianResponse/Result de un documento procesado."""
     valid = bool(doc["is_valid"])
-    errors = [f"{f['code']}: {f['message']}" for f in doc["findings"] if f["severity"] == "error"]
-    warns = [f"{f['code']}: {f['message']}" for f in doc["findings"] if f["severity"] == "warning"]
+    errors = [_line(f) for f in doc["findings"] if f["severity"] == "error"]
+    warns = [_line(f) for f in doc["findings"] if f["severity"] == "warning"]
     desc = "Procesado Correctamente." if valid else "Validación contiene errores en campos mandatorios."
     msg = f"{TAG} {'Documento aceptado por el simulador.' if valid else 'Documento rechazado por el simulador.'}"
     app = _application_response(doc)
@@ -183,7 +190,7 @@ class DianService:
                 + _errors_xml(errors) + "<b:ZipKey/></SendTestSetAsyncResult></SendTestSetAsyncResponse>")
         zip_key = str(uuid.uuid4())
         for name, xml in docs:
-            self.p.process(xml, file_name=name or file_name, zip_key=zip_key, test_set_id=test_set, via="SendTestSetAsync", env=env)
+            self.p.process(xml, file_name=name, zip_key=zip_key, test_set_id=test_set, via="SendTestSetAsync", env=env, zip_name=file_name)
         return envelope(
             '<SendTestSetAsyncResponse xmlns="http://wcf.dian.colombia">'
             '<SendTestSetAsyncResult xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '
@@ -195,7 +202,7 @@ class DianService:
         content = _val(node, "contentFile")
         zip_key = str(uuid.uuid4())
         for name, xml in unzip_documents(content):
-            self.p.process(xml, file_name=name, zip_key=zip_key, test_set_id="", via="SendBillAsync", env=env)
+            self.p.process(xml, file_name=name, zip_key=zip_key, test_set_id="", via="SendBillAsync", env=env, zip_name=_val(node, "fileName"))
         return envelope(
             '<SendBillAsyncResponse xmlns="http://wcf.dian.colombia">'
             '<SendBillAsyncResult xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '
@@ -208,12 +215,25 @@ class DianService:
         docs = unzip_documents(content)
         if not docs:
             raise ValueError("el zip no contiene ningún XML")
-        doc = self.p.process(docs[0][1], file_name=docs[0][0], zip_key="", test_set_id="", via=op, env=env)
+        if len(docs) > 1 and self.store.settings().get("official_rules", "0") in ("1", "true", "on"):
+            return self._sync_refusal(op, "SBX-ZIP-001", "El servicio síncrono recibe un único documento por ZIP; este trae %d (anexo 6.5.8)." % len(docs))
+        doc = self.p.process(docs[0][1], file_name=docs[0][0], zip_key="", test_set_id="", via=op, env=env, zip_name=_val(node, "fileName"))
         return envelope(
             f'<{op}Response xmlns="http://wcf.dian.colombia">'
             f'<{op}Result xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '
             'xmlns:c="http://schemas.microsoft.com/2003/10/Serialization/Arrays" '
             f'xmlns:i="http://www.w3.org/2001/XMLSchema-instance">'
+            + dian_response_xml(doc, wrapper="b:Content").replace("<b:Content>", "").replace("</b:Content>", "")
+            + f"</{op}Result></{op}Response>")
+
+    def _sync_refusal(self, op: str, code: str, message: str) -> bytes:
+        """Rechazo del servicio síncrono antes de leer ningún documento (ZIP con más de un XML)."""
+        doc = {"id": 0, "is_valid": 0, "uuid": "", "file_name": "", "findings": [{"code": code, "message": message, "severity": "error"}]}
+        return envelope(
+            f'<{op}Response xmlns="http://wcf.dian.colombia">'
+            f'<{op}Result xmlns:b="http://schemas.datacontract.org/2004/07/UploadDocumentResponse" '
+            'xmlns:c="http://schemas.microsoft.com/2003/10/Serialization/Arrays" '
+            'xmlns:i="http://www.w3.org/2001/XMLSchema-instance">'
             + dian_response_xml(doc, wrapper="b:Content").replace("<b:Content>", "").replace("</b:Content>", "")
             + f"</{op}Result></{op}Response>")
 

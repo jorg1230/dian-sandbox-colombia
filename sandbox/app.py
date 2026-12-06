@@ -14,9 +14,10 @@ from . import BANNER, TAG, __version__
 from . import auth
 from . import habilitacion as hab
 from .creds import issuer_vat
+from .official import wss
 from .pki import generate_p12
 from .processor import Processor
-from .soap import DianService, build_wsdl
+from .soap import DianService, build_wsdl, fault
 from .store import Store
 from .ubl import EVENT_CODES, KIND_LABELS
 
@@ -24,7 +25,7 @@ SOAP_PATH = "/WcfDianCustomerServices.svc"                 # servicio de habilit
 SOAP_PATH_PROD = "/prod" + SOAP_PATH                        # servicio de producción (ambiente 1)
 # Casillas de la pantalla Configuración: las que el formulario no envía se guardan apagadas, así que todas deben mostrarse allí.
 SETTINGS_FLAGS = ("verify_signature", "verify_cufe", "verify_totals", "allow_external_references",
-                  "require_environment_2", "dian_filter", "strict_habilitation")
+                  "require_environment_2", "dian_filter", "strict_habilitation", "official_rules", "official_wss")
 
 
 import re as _re
@@ -86,6 +87,12 @@ def create_app(data_dir: str | None = None) -> Flask:
                     return Response(build_wsdl(request.host_url.rstrip("/") + path), mimetype="text/xml; charset=utf-8")
                 return Response(f"{TAG} Servicio SOAP simulado de la DIAN ({hab.ENV_LABELS[env]}). "
                                 "Agrega ?wsdl para ver el contrato.\n", mimetype="text/plain; charset=utf-8")
+            if store.settings().get("official_wss", "0") in ("1", "true", "on"):
+                try:
+                    wss.verify(request.get_data(), request.headers.get("Content-Type", ""), request.path)
+                except wss.SecurityFault as exc:
+                    store.log_op("SecurityFault")
+                    return Response(fault(exc.reason, exc.code), status=500, mimetype="application/soap+xml; charset=utf-8")
             body, status = service.handle(request.get_data(), request.headers.get("SOAPAction", ""), env)
             return Response(body, status=status, mimetype="application/soap+xml; charset=utf-8")
         return view

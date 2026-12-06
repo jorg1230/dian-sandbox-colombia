@@ -45,6 +45,8 @@ def app():
     store.set_settings({
         "software_id": META["software_id"], "software_pin": META["pin"], "technical_key": META["technical_key"],
         "issuer_nit": META["issuer_nit"], "test_set_id": TEST_SET,
+        # las pruebas heredadas miden la lógica propia del simulador con las muestras de samples/; las oficiales van en tests/test_official*.py
+        "official_rules": "0", "official_wss": "0",
     })
     return app
 

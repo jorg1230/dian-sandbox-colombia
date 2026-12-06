@@ -64,9 +64,13 @@ class Finding:
     code: str
     message: str
     severity: str = "error"  # error | warning | info
+    detail: str = ""         # solo para quien depura (valor esperado, ruta…): no viaja en la respuesta SOAP
 
     def as_dict(self):
-        return {"code": self.code, "message": self.message, "severity": self.severity}
+        out = {"code": self.code, "message": self.message, "severity": self.severity}
+        if self.detail:
+            out["detail"] = self.detail
+        return out
 
 
 @dataclass
@@ -461,6 +465,10 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
     def flag(key):
         return s.get(key, "0") in ("1", "true", "on")
 
+    if flag("official_rules"):
+        from .official import transport      # import tardío: el paquete importa este módulo
+        findings += transport.check_schema(root)
+
     # Fechas y ambiente
     d = _parse_issue_dt(p)
     if d is None:
@@ -502,7 +510,12 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
         findings.append(Finding("SBX-NIT-003", "No se encontró el NIT del emisor."))
 
     # Firma
-    if flag("verify_signature"):
+    if flag("verify_signature") and flag("official_rules"):
+        from .official import xades          # reglas DC/ZD/ZE del anexo: reemplazan a las SBX-SIG de abajo
+        _ok, info, _legacy = verify_signature(root)
+        extra["certificate"] = info
+        findings += xades.check(root)
+    elif flag("verify_signature"):
         ok, info, sig_findings = verify_signature(root)
         findings += sig_findings
         extra["certificate"] = info
