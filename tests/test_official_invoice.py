@@ -13,7 +13,7 @@ import pytest
 from lxml import etree
 
 from sandbox import ubl
-from sandbox.official import invoice, rules
+from sandbox.official import invoice, lists, rules
 
 FIX = Path(__file__).parent / "fixtures" / "odoo"
 KINDS = {"F": "invoice", "C": "credit_note", "D": "debit_note"}
@@ -287,6 +287,24 @@ CASES = [
     case("BG04@CD", ("set", DOC_REF + "/cbc:UUID", ""), kinds="CD"),
     case("BG05@CD", ("set", DOC_REF + "/cbc:UUID/@schemeName", "otro"), kinds="CD"),
     case("BG06@CD", ("set", DOC_REF + "/cbc:IssueDate", "2030-01-01"), kinds="CD"),
+    # ---- reglas propias de lists.py (las declarativas se recorren en test_official_lists.py)
+    case("AD02", ("set", "cbc:CustomizationID", "99")),
+    case("AB23", ("set", DIAN + "/sts:SoftwareProvider/sts:ProviderID/@schemeName", "13")),
+    case("AW03", ("add", L, "<cac:PricingReference/>")),
+    case("AJ61", ("add", S + "/cac:PartyLegalEntity", '<cac:ShareholderParty><cac:Party><cac:PartyTaxScheme><cbc:CompanyID schemeName="13">1'
+                  "</cbc:CompanyID></cac:PartyTaxScheme></cac:Party></cac:ShareholderParty>")),
+    case("AS09", ("add", HEAD_TAX + "/cac:TaxSubtotal/cac:TaxCategory", '<cbc:PerUnitAmount currencyID="COP">1.00</cbc:PerUnitAmount>')),
+    case("AS11", ("add", HEAD_TAX + "/cac:TaxSubtotal", "<cbc:BaseUnitMeasure>1</cbc:BaseUnitMeasure>")),
+    case("AS14", ("set", HEAD_TAX + "/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent", "17.00")),
+    case("AX14", ("set", LINE_TAX + "/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent", "17.00")),
+    case("AT10", ("add", ".", WITHHOLD), ("set", "cac:WithholdingTaxTotal//cbc:Percent", "17.00")),
+    case("AY10", ("add", L, WITHHOLD), ("set", L + "/cac:WithholdingTaxTotal//cbc:Percent", "17.00")),
+    case("AZ11", ("set", L + "/cac:Item/cac:StandardItemIdentification/cbc:ID/@schemeID", "555")),
+    case("AZ12", ("set", L + "/cac:Item/cac:StandardItemIdentification/cbc:ID/@schemeID", "010")),
+    case("AM26", ("add", ".", "<cac:Delivery><cac:DeliveryParty><cac:PhysicalLocation><cac:Address/></cac:PhysicalLocation>"
+                  "</cac:DeliveryParty></cac:Delivery>")),
+    case("AM46", ("add", ".", "<cac:Delivery><cac:DeliveryParty><cac:PartyTaxScheme><cac:RegistrationAddress/></cac:PartyTaxScheme>"
+                  "</cac:DeliveryParty></cac:Delivery>")),
 ]
 
 
@@ -296,7 +314,7 @@ def expected_ids(bases, pre):
 
 def test_every_implemented_base_has_a_case():
     covered = {b for bases, *_ in CASES for b in bases}
-    assert set(invoice.IMPLEMENTED) - covered - {"AD06"} == set()
+    assert set(invoice.IMPLEMENTED) - covered - {"AD06"} - set(lists.REGISTRY) == set()
     assert covered - set(invoice.IMPLEMENTED) == set()
 
 
@@ -415,7 +433,7 @@ def _norm(xpath: str) -> str:
 def test_twin_rules_point_at_the_same_element():
     """El prefijo F/C/D se cambia por la letra del documento: comprueba que las tres reglas apuntan al mismo último elemento del xpath."""
     bad = []
-    for base in invoice.IMPLEMENTED:
+    for base in set(invoice.IMPLEMENTED) - {"AJ10", "AJ31"}:       # el xpath de FAJ10/FAJ31 salió truncado del PDF
         ids = invoice.all_ids(base)
         names = {i: _norm(rules()[i]["xpath"]) for i in ids if rules()[i]["xpath"]}
         if len(set(names.values())) > 1:

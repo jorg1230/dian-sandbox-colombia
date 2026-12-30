@@ -120,7 +120,7 @@ def fmt(value) -> str:
 def nit_check_digit(nit: str) -> str:
     """Dígito de verificación (módulo 11) de un NIT colombiano."""
     weights = [3, 7, 13, 17, 19, 23, 29, 37, 41, 43, 47, 53, 59, 67, 71]
-    digits = "".join(c for c in nit if c.isdigit())
+    digits = "".join(c for c in nit if c.isdigit())[-len(weights):]       # más largo que un NIT: no debe tumbar el simulador
     total = sum(int(d) * weights[i] for i, d in enumerate(reversed(digits)))
     rest = total % 11
     return str(rest if rest < 2 else 11 - rest)
@@ -539,6 +539,9 @@ def validate(p: Parsed, root, ctx: dict) -> tuple[list[Finding], dict]:
         if p.kind != "event" and flag("official_rules"):
             from .official import payroll          # anexo técnico de nómina electrónica (v1.0, Res. 000013/2021)
             findings += payroll.check(p, root, s)
+        if p.kind == "event" and flag("official_rules"):
+            from .official import events          # series AA* y LGC* del anexo 1.9
+            findings += events.check(p, root, ctx, hab.creds(s, "invoice" if strict else None)[1])
         findings += _validate_non_ubl(p, ctx, root)
         return findings, extra
 

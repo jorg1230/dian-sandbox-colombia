@@ -47,7 +47,6 @@ PARTIAL: dict[str, str] = {
     "AD15a": "solo el formato de 3 letras mayúsculas; la lista ISO 4217 está en la caja de herramientas",
     "AD12a": "solo para factura (01, 02, 03, 04, numerales 6.1.3 y 12); la lista de la nota está en la caja de herramientas",
     "AD09e": "compara con SigningTime convertido a UTC-5; el anexo no dice en qué zona se compara",
-    "AU04": "solo si cada línea tiene a lo más un TaxSubtotal y no hay descuentos o cargos globales; el anexo no da la fórmula",
     "BG04@CD": "solo que el CUFE/CUDE referenciado esté informado; que exista en la DIAN no se puede saber",
     "AS01a": "duplicados del mismo tributo y tributos de línea sin total en la cabecera",
     "AT01": "solo que no se repita el mismo tributo; el resto del texto depende de las retenciones a nivel de línea",
@@ -59,7 +58,6 @@ PARTIAL: dict[str, str] = {
 }
 #: base o identificador completo -> motivo explícito de por qué no se implementa (el resto lo deduce tools/coverage.py del texto de la regla).
 NOT_IMPLEMENTED: dict[str, str] = {
-    "AD02": "tabla fuera del anexo (13.1.5.x tipos de operación)",
     "AD12b": "tabla fuera del anexo (13.1.3 tipos de documento)",
     "AD05e": "depende de datos de la DIAN (autorizaciones de numeración del emisor)",
     "AK19": "ambigua: el texto dice «Notificación» y la tabla «Rechazo», y depende de condiciones del adquirente",
@@ -240,6 +238,7 @@ spec("lit", "AB17", None, "{X}/sts:InvoiceSource/cbc:IdentificationCode/@listSch
      "urn:oasis:names:specification:ubl:codelist:gc:CountryIdentificationCode-2.1")
 spec("req", "AB19a", None, "{X}/sts:SoftwareProvider/sts:ProviderID")
 spec("req", "AB24a", None, "{X}/sts:SoftwareProvider/sts:SoftwareID")
+spec("lit", "AB23", "{X}/sts:SoftwareProvider/sts:ProviderID", "@schemeName", "31")
 spec("lit", "AB25", None, "{X}/sts:SoftwareProvider/sts:SoftwareID/@schemeAgencyID", "195")
 spec("lit", "AB26", None, "{X}/sts:SoftwareProvider/sts:SoftwareID/@schemeAgencyName", AGENCY)
 spec("req", "AB27a", None, "{X}/sts:SoftwareSecurityCode")
@@ -572,17 +571,12 @@ def _totals(c: Ctx) -> None:
     heads = [_d(_text(n)) or Decimal(0) for n in c.xp("cac:TaxTotal/cbc:TaxAmount")]
     if ext is not None and inc is not None and not _near(inc, ext + sum(heads, Decimal(0))):
         c.emit("AU06", f"TaxInclusiveAmount {inc}, esperado {ext + sum(heads, Decimal(0))}")
-    glob = c.xp("cac:AllowanceCharge")
-    subs = [c.xp("cac:TaxTotal/cac:TaxSubtotal", ln) for ln in c.xp("{L}")]
-    # shortcut: el anexo no da la fórmula de TaxExclusiveAmount; solo se evalúa el caso sin descuentos globales y con un tributo por línea, cuando el anexo aclare se completa
-    if exc is not None and not glob and all(len(s) <= 1 for s in subs):
-        base_ = sum((c.num("cbc:TaxableAmount", s[0]) or Decimal(0) for s in subs if s), Decimal(0))
-        # El anexo dice «todas las líneas»; la práctica del mercado excluye las líneas sin tributo (excluidas/exentas, cuota 0).
-        # Se aceptan las dos lecturas hasta que el set de pruebas de la DIAN con una línea exenta diga cuál aplica.
-        taxed = sum((c.num("cbc:TaxableAmount", s[0]) or Decimal(0) for s in subs if s and (c.num("cbc:TaxAmount", s[0]) or Decimal(0))),
-                    Decimal(0))
-        if not _near(exc, base_) and not _near(exc, taxed):
-            c.emit("AU04", f"TaxExclusiveAmount {exc}, suma de bases {base_} (solo líneas con tributo: {taxed})")
+    # FAU04, fórmula del anexo: sum(InvoiceLine/cac:TaxTotal[1]/cac:TaxSubtotal/cbc:TaxableAmount). Todas las líneas con grupo de
+    # impuestos, incluidas las de IVA 0 % (exentas); las excluidas no llevan TaxTotal y no suman.
+    base_ = sum((_d(_text(n)) or Decimal(0) for ln in c.xp("{L}") for n in c.xp("cac:TaxTotal[1]/cac:TaxSubtotal/cbc:TaxableAmount", ln)),
+                Decimal(0))
+    if exc is not None and not _near(exc, base_):
+        c.emit("AU04", f"TaxExclusiveAmount {exc}, suma de las bases de las líneas {base_}")
     for base, tot, items in (("AU08", allow, "false"), ("AU10", charge, "true")):
         if tot is not None:
             s = sum((c.num("cbc:Amount", n) or Decimal(0) for n in c.xp(f"cac:AllowanceCharge[cbc:ChargeIndicator='{items}']")), Decimal(0))
@@ -621,15 +615,18 @@ def _lines(c: Ctx) -> None:
             c.num("cbc:LineExtensionAmount", ln)
         if q is not None and q <= 0:
             c.emit("AV04b", f"{q}")
-        if None in (q, price, base_q, amount) or base_q == 0:
+        if None in (price, base_q, amount):
             continue
         net = lambda flag: sum((c.num("cbc:Amount", a) or Decimal(0) for a in c.xp(f"cac:AllowanceCharge[cbc:ChargeIndicator='{flag}']", ln)),  # noqa: E731
                                Decimal(0))
-        want = q * price / base_q - net("false") + net("true")
+        # FAV06 tiene dos lecturas oficiales: la fórmula (PriceAmount × BaseQuantity) y el mensaje («cantidad por precio unitario»,
+        # con BaseQuantity como base del precio). Se aceptan las dos; solo se rechaza lo que no cumple ninguna.
+        wants = [price * base_q] + ([q * price / base_q] if q is not None and base_q else [])
+        wants = [w - net("false") + net("true") for w in wants]
         if c.xp("cac:PricingReference", ln):
-            want = Decimal(0)                          # muestra o regalo comercial: el valor de la línea es cero
-        if not _near(amount, want):
-            c.emit("AV06", f"línea {c.t('cbc:ID', ln)}: {amount}, esperado {want.quantize(CENTS)}")
+            wants = [Decimal(0)]                       # muestra o regalo comercial: el valor de la línea es cero
+        if not any(_near(amount, w) for w in wants):
+            c.emit("AV06", f"línea {c.t('cbc:ID', ln)}: {amount}, esperado {wants[-1].quantize(CENTS)}")
         for sid in c.xp("cac:Item/cac:StandardItemIdentification/cbc:ID[@schemeID='010']", ln):
             if sid.get("schemeAgencyID") != "9":
                 c.emit("AZ14@F", f"schemeID 010 con schemeAgencyID {sid.get('schemeAgencyID')!r}")
@@ -683,3 +680,7 @@ def _note_reference(c: Ctx) -> None:
             pass
     if c.custom == "22" and c.t("cac:DiscrepancyResponse/cbc:ResponseCode") == "2":
         c.emit("BF03a@CD")
+
+
+# las reglas de las listas de la caja de herramientas se registran aquí mismo, al importar este módulo
+from . import lists  # noqa: E402,F401

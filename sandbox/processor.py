@@ -1,6 +1,7 @@
 """Procesa un XML recibido: lo lee, aplica las reglas y lo guarda con su resultado."""
 from __future__ import annotations
 
+from . import cnx_nomina
 from . import habilitacion as hab
 from . import ubl
 from .official import files, transport
@@ -33,6 +34,9 @@ class Processor:
         if parsed is not None:
             more, extra = ubl.validate(parsed, root, self._ctx(env))
             findings += more
+            if parsed.kind in ("payroll", "payroll_adjustment"):      # exigencias propias (CNX): no dependen de «official_rules»
+                more, extra["cnx"] = cnx_nomina.check(parsed, root, xml, self.store.accepted_payroll(parsed.issuer_nit))
+                findings += more
             if official and via != "upload":              # la subida manual no tiene nombre de archivo ni ZIP que revisar
                 findings += files.xml_name_findings(                    # en el documento soporte emite el adquirente, no el vendedor
                     file_name, parsed.kind, parsed.customer_id if parsed.kind in hab.SUPPORT_KINDS else parsed.issuer_nit)

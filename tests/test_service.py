@@ -238,7 +238,8 @@ def test_payroll_duplicate_and_tampering(client, store):
     name, xml = sample("payroll")
     r, root = post(client, "SendTestSetAsync", fileName="n.zip", contentFile=zip_b64(name, xml), testSetId=TEST_SET)
     r, root = post(client, "SendTestSetAsync", fileName="n.zip", contentFile=zip_b64(name, xml), testSetId=TEST_SET)
-    assert "SBX-DUP-001" in all_text(status(client, zip_key_of(root))[0], "ErrorMessage")
+    errors = all_text(status(client, zip_key_of(root))[0], "ErrorMessage")
+    assert "SBX-DUP-001" in errors and "CNX-NOM-04" in errors
     tampered = xml.replace(b'Sueldo="2000000.00"', b'Sueldo="3000000.00"', 1)
     assert tampered != xml
     r, root = post(client, "SendBillSync", fileName="n.zip", contentFile=zip_b64(name, tampered))

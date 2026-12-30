@@ -112,9 +112,9 @@ def create_app(data_dir: str | None = None) -> Flask:
 
     @app.route("/rules")
     def rules():
-        from . import dian_rules
+        from . import cnx_nomina, dian_rules
         grouped: dict = {}
-        for code, (family, severity, desc, ref) in sorted(dian_rules.RULES.items()):
+        for code, (family, severity, desc, ref) in sorted({**dian_rules.RULES, **cnx_nomina.CATALOG}.items()):
             grouped.setdefault(family, []).append((code, severity, desc, ref))
         return render_template("rules.html", grouped=grouped)
 

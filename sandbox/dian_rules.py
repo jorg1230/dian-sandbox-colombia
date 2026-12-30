@@ -195,9 +195,11 @@ _NON_MONEY = ("Fecha", "Hora", "Cantidad", "Porcentaje", "Dias", "Tipo", "Descri
 
 def _num(value):
     try:
-        return Decimal(str(value).strip())
+        number = Decimal(str(value).strip())
     except Exception:
         return None
+    # una cifra imposible o no finita desborda al sumar; quien la mira la informa (CNX-NOM-17)
+    return number if number.is_finite() and abs(number.adjusted()) <= 15 else None
 
 
 def _sum_money(section) -> Decimal:

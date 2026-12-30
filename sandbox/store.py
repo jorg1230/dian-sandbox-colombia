@@ -254,6 +254,13 @@ class Store:
                 "SELECT * FROM documents WHERE number = ? AND is_valid = 1 ORDER BY id DESC LIMIT 1",
                 (number,)).fetchone())
 
+    def accepted_payroll(self, issuer_nit: str) -> list[tuple[str, dict]]:
+        """``[(número, datos CNX)]`` de las nóminas aceptadas de un empleador, de la más antigua a la más nueva."""
+        with self._cx() as cx:
+            rows = cx.execute("SELECT number, parsed FROM documents WHERE is_valid = 1 AND issuer_nit = ? "
+                              "AND kind IN ('payroll', 'payroll_adjustment') ORDER BY id", (issuer_nit,)).fetchall()
+        return [(r["number"], json.loads(r["parsed"] or "{}").get("extra", {}).get("cnx", {})) for r in rows]
+
     def accepted_by_uuid(self, uuid: str) -> dict | None:
         with self._cx() as cx:
             return self._row(cx.execute(

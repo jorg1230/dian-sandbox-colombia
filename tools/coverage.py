@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from sandbox.official import fields, invoice, rules  # noqa: E402
+from sandbox.official import TRANSPORT_RULES, fields, invoice, payroll, rules, support  # noqa: E402
 
 OUT = ROOT / "docs" / "COBERTURA_FACTURA.md"
 GENERAL = ("CTG01", "VLR01", "CDG01", "RUT01")
@@ -84,10 +84,9 @@ def main() -> None:
     lines += ["", f"Total: {total[('R', True)] + total[('R', False)]} reglas de rechazo (R), {total[('R', True)]} implementadas; "
               f"{total[('N', True)] + total[('N', False)]} de notificación (N), {total[('N', True)]} implementadas.", "",
               "## Lo que el anexo 1.9 ya no trae", "",
-              "Las listas de códigos (moneda, país, departamento, municipio, unidades, tributos, tipos de documento, formas y medios de pago, "
-              "conceptos de nota, responsabilidades fiscales…) salieron del anexo y viven en la caja de herramientas de la DIAN. "
-              "`sandbox/official/codes.json` solo trae lo escrito en el PDF (ver `_meta.ausentes`). Por eso las reglas «el valor debe estar en la "
-              "lista» no se implementan; cuando se cargue la tabla correspondiente en `codes.json` bastará con registrar la regla.", "",
+              "Las listas de códigos (moneda, país, municipio, unidades, tributos, formas y medios de pago, responsabilidades fiscales…) salieron del "
+              "anexo y viven en la caja de herramientas de la DIAN. `tools/extract_toolbox.py` las copia a `sandbox/official/toolbox.json` y "
+              "`sandbox/official/lists.py` las aplica.", "",
               "## Implementadas", "", "| Regla base | Identificadores | Alcance |", "|---|---|---|"]
     for base in sorted(invoice.IMPLEMENTED):
         ids = invoice.all_ids(base)
@@ -108,6 +107,80 @@ def main() -> None:
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text("\n".join(lines), encoding="utf-8")
     print(f"{OUT.relative_to(ROOT)}: {len(impl)} identificadores implementados de {len(universe)}")
+    matrix({rid: (r["effect"], rid in impl, "" if rid in impl else reason(rid, by_field)) for rid, r in universe.items()})
+
+
+# --------------------------------------------------------------------------------------------- matriz general (docs/COBERTURA.md)
+MATRIX = ROOT / "docs" / "COBERTURA.md"
+#: motivos que significan «hace falta un dato que solo tiene la DIAN»
+OFFLINE = re.compile(r"datos? de (la )?DIAN|RUT|registro de proveedores|formato 1876|contingencia|d[ií]as h[áa]biles|mandato|autoriza", re.I)
+#: series de eventos que dependen del RUT, del registro de la DIAN o de mandatos
+EVENT_OFFLINE = ("AAB19b AAB24b AAB24c AAD05b AAD11b AAF01a AAF01b AAF01c AAF01d AAF01e AAG01a AAG01b AAG01c AAG01d AAG01e AAH07 "
+                 "LGC06 LGC10 LGC11").split()
+
+
+def _source_ids(files: str, pattern: str) -> set[str]:
+    text = "".join((ROOT / "sandbox" / "official" / f).read_text(encoding="utf-8") for f in files.split())
+    return set(re.findall(r'["\'](' + pattern + r')["\']', text))
+
+
+def _families(invoice_rows: dict) -> list[tuple[str, str, dict]]:
+    """(título, fuente, {regla: (efecto, implementada, motivo)}) por anexo."""
+    payroll_missing = payroll.not_implemented()
+    pay = {rid: (r["effect"], rid not in payroll_missing, payroll_missing.get(rid, "")) for rid, r in payroll.rules().items()}
+    why = {s: m for m, ids in support.NOT_IMPLEMENTED.items() for s in ids.split()}
+    sup = {}
+    for doc in ("DS", "NAS"):
+        applied = set(support.applied(doc))
+        for rid, r in support.rules().items():
+            if r["doc"] != doc or rid.startswith(("DSDC", "NSDC")) or re.match(r"(DS|NS)?DC", rid):
+                continue
+            suffix = re.sub(r"^(DS|NS|DASJ)", "", rid)
+            currency = r["message"].startswith("Remítase a regla") and "15b" in r["message"]
+            sup[rid] = (r["effect"], rid in applied or currency, why.get(suffix) or why.get(rid, ""))
+    done = _source_ids("events.py", r"AA[A-H]\d+[a-e]?|LGC\d+")
+    ev = {rid: (r["effect"], rid in done, "" if rid in done else
+                "depende del RUT, del registro o de mandatos de la DIAN, o del calendario de días hábiles" if rid in EVENT_OFFLINE
+                else "pendiente") for rid, r in rules().items() if re.fullmatch(r"(AA[A-H]|LGC)\d+[a-z]?", rid)}
+    done = _source_ids("xades.py", r"DC\d+")
+    sign = {rid: (r["effect"], rid in done, "" if rid in done else "pendiente") for rid, r in rules().items() if re.fullmatch(r"DC\d+", rid)}
+    done = _source_ids("transport.py certs.py wss.py files.py xades.py", r"Z[A-E]\d\d")
+    z = {rid: (e, rid in done, "" if rid in done else "requiere la CRL, la ONAC o el RUT") for rid, (e, _m) in TRANSPORT_RULES.items()}
+    return [("Factura de venta, nota crédito y nota débito", "Anexo técnico 1.9 (Res. 000165/2023) y su caja de herramientas", invoice_rows),
+            ("Documento soporte y nota de ajuste", "Anexo técnico DS 1.1 (Res. 000167/2021)", sup),
+            ("Nómina electrónica y nota de ajuste (103)", "Anexo técnico 1.0 (Res. 000013/2021) y XSD 1.0.6", pay),
+            ("Eventos RADIAN (ApplicationResponse)", "Anexo técnico 1.9, series AA* y LGC*", ev),
+            ("Firma XAdES-EPES", "Anexo técnico 1.9, serie DC", sign),
+            ("Transporte, esquema XSD, certificados", "Anexo técnico 1.9, numeral 8.8, serie Z", z)]
+
+
+def matrix(invoice_rows: dict) -> None:
+    head = MATRIX.read_text(encoding="utf-8").split("<!-- generado -->")[0]
+    lines = ["<!-- generado -->", "", "## Matriz por anexo (generada por `python tools/coverage.py`; no editar de aquí en adelante)", "",
+             "Se cuentan códigos de regla. «No verificable» = necesita un dato que solo tiene la DIAN. «Falta» = incluye las ambiguas y las de "
+             "sectores sin ejemplo.", "", "| Anexo | Efecto | Reglas | Implementadas | No verificables sin la DIAN | Faltan |",
+             "|---|---|---:|---:|---:|---:|"]
+    detail = []
+    total = Counter()
+    for title, source, rows in _families(invoice_rows):
+        groups: dict[str, list[str]] = defaultdict(list)
+        for rid, (effect, done, why) in sorted(rows.items()):
+            state = "ok" if done else "offline" if OFFLINE.search(why) else "falta"
+            groups[state].append(f"{rid}({effect})")
+        for eff, label in (("R", "Rechazo"), ("N", "Notificación")):
+            n = {k: sum(x.endswith(f"({eff})") for x in groups[k]) for k in ("ok", "offline", "falta")}
+            if sum(n.values()):
+                lines.append(f"| {title} | {label} | {sum(n.values())} | {n['ok']} | {n['offline']} | {n['falta']} |")
+                total.update({(eff, k): v for k, v in n.items()})
+        detail += ["", f"### {title}", "", f"Fuente: {source}."]
+        for state, label in (("ok", "Implementadas"), ("offline", "No verificables sin la DIAN"), ("falta", "Faltan")):
+            if groups[state]:
+                detail += ["", f"**{label} ({len(groups[state])}):** " + ", ".join(groups[state])]
+    for eff, label in (("R", "Rechazo"), ("N", "Notificación")):
+        lines.append(f"| **Total** | {label} | {sum(total[(eff, k)] for k in ('ok', 'offline', 'falta'))} | {total[(eff, 'ok')]} | "
+                     f"{total[(eff, 'offline')]} | {total[(eff, 'falta')]} |")
+    MATRIX.write_text(head + "\n".join(lines + detail) + "\n", encoding="utf-8")
+    print("\n".join(l for l in lines if l.startswith("|")))
 
 
 if __name__ == "__main__":

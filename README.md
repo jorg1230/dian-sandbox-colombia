@@ -1,8 +1,9 @@
 # DIAN Sandbox Colombia
 
 > ⚠️ **Simulador SOLO para desarrollo y pruebas.** No es la DIAN, no usa sus sistemas y **no tiene validez legal ni tributaria**.
-> Las reglas son un subconjunto propio (códigos `SBX-`), inspirado en los requisitos públicos, **no las reglas oficiales**. Sirve para
-> ensayar la integración de un software contable antes de enfrentar el filtro real; la habilitación con la DIAN se hace siempre en su portal.
+> Aplica las reglas oficiales de los anexos técnicos (con los códigos de la DIAN) en la medida de [docs/COBERTURA.md](docs/COBERTURA.md), más reglas
+> propias (`SBX-`, `CNX-`). Sirve para ensayar la integración de un software contable antes de enfrentar el filtro real; la habilitación con la DIAN se
+> hace siempre en su portal.
 
 Servidor que imita el servicio web de **habilitación** de la facturación electrónica de la DIAN (WCF/SOAP) y trae una interfaz gráfica.
 Genera sus propias credenciales de prueba (NIT, Software ID, PIN, TestSetId, clave técnica, rango de numeración y un certificado `.p12`),
@@ -80,11 +81,28 @@ pytest
 Los documentos de `samples/` se generaron con Odoo 19 y los módulos OCA citados, usando datos **ficticios** (NIT 900000001, «Empresa Demo SAS»…).
 Las pruebas toman un documento válido y lo alteran para comprobar que cada regla se dispara.
 
+## Exigencias propias de nómina (CNX-NOM)
+
+Además de las reglas de la DIAN, toda nómina pasa por 17 exigencias que **no son de la DIAN** (`sandbox/cnx_nomina.py`). Incumplir una
+rechaza el documento y el mensaje dice cuál y por qué. La lista está en la pantalla «Reglas».
+
+- **Un solo 102 por trabajador y mes.** Para repetir una prueba con los mismos datos, borre antes los documentos del simulador o anule con un 103.
+- **Criterios pendientes del contador** (arriba en el archivo): tope del auxilio de transporte (`TRANSPORT_CAP_*`, CNX-NOM-08) y límite del
+  40 % de pagos no salariales (`NONSALARY_*`, CNX-NOM-10).
+- **Parámetros por año** (`YEARS`): solo está 2026. Sin salario mínimo y auxilio del año, el periodo se rechaza (CNX-NOM-16).
+- **Se aceptan los dos criterios** donde la compañía elige: fondo de solidaridad con el umbral proporcional a los días o sin proporcionar
+  (CNX-NOM-07), y pagos no salariales que cuentan para el 40 %: solo retributivos o todos (CNX-NOM-06).
+- **Auxilio de transporte parcial** con sueldo sobre el tope: se admite como aumento a mitad de mes (el documento solo trae el sueldo final),
+  salvo que el historial muestre ese mismo sueldo el mes anterior.
+- El XML no trae la base de cotización: con vacaciones, incapacidades o licencias los aportes se comprueban por límites. No se comprueba la
+  retención en la fuente, ni los aportes de tipos de trabajador distintos de 01, 22, 30 y 47.
+
 ## Límites (léelos)
 
 - **No es la DIAN.** Aceptar aquí no garantiza que la DIAN acepte; las reglas oficiales cambian y esto no se mantiene al día con ellas.
 - El simulador **no valida la cadena de confianza** del certificado (que lo emita una entidad certificadora autorizada) ni consulta RUT, listas de responsables ni numeración real.
 - No cubre contingencia, facturación por cuenta de terceros (mandato), exportación completa, documento equivalente electrónico ni el resto de eventos RADIAN (endoso, mandato, limitación…).
+- Los documentos de `samples/` no pasan todas las reglas oficiales (por ejemplo, la nómina no trae `SegundoApellido` y el certificado es de prueba).
 - El valor de la UVT y otros parámetros de las reglas son configurables y **hay que actualizarlos**.
 - Detalle en [docs/COBERTURA.md](docs/COBERTURA.md) y marco legal de referencia en [docs/MARCO_NORMATIVO.md](docs/MARCO_NORMATIVO.md).
 
